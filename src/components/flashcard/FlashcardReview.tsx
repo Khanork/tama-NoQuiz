@@ -6,8 +6,10 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { Toast } from "@/components/ui/toast";
 import { Flashcard } from "@/components/flashcard/Flashcard";
 import { useI18n } from "@/i18n";
+import { exportVocabularyToAnkiTsv } from "@/services/anki-export";
 import { formatLocalDate } from "@/services/local-date";
 import { buildFlashcardSenseiViewContext } from "@/services/sensei-context";
 import { generateDailyStudyPlan, setStudyPlanTaskCompleted } from "@/services/study-plan";
@@ -18,17 +20,26 @@ import {
   updateVocabItem,
   deleteVocabItem,
 } from "@/services/storage";
-import { reviewVocabItem } from "@/services/srs";
+import {
+  calculateSM2,
+  formatReviewInterval,
+  inferVocabRepetitions,
+  reviewVocabItem,
+} from "@/services/srs";
 import type { SenseiFlashcardResult, SenseiViewContext, VocabItem, SRSRating } from "@/types";
-import { BookOpenText, ChevronDown, CircleCheckBig, PartyPopper } from "lucide-react";
+import { BookOpenText, ChevronDown, CircleCheckBig, Download, PartyPopper } from "lucide-react";
 
 // ── Shared constants ─────────────────────────────────────
 
-const RATINGS: { value: SRSRating; labelKey: "flashcards.again" | "flashcards.hard" | "flashcards.good" | "flashcards.easy"; sublabel: string; className: string }[] = [
-  { value: "again", labelKey: "flashcards.again", sublabel: "1d", className: "bg-review-again hover:bg-review-again/90 text-review-again-foreground" },
-  { value: "hard", labelKey: "flashcards.hard", sublabel: "~3d", className: "bg-review-hard hover:bg-review-hard/90 text-review-hard-foreground" },
-  { value: "good", labelKey: "flashcards.good", sublabel: "~7d", className: "bg-review-good hover:bg-review-good/90 text-review-good-foreground" },
-  { value: "easy", labelKey: "flashcards.easy", sublabel: "~14d+", className: "bg-success hover:bg-success/90 text-success-foreground" },
+const RATINGS: {
+  value: SRSRating;
+  labelKey: "flashcards.again" | "flashcards.hard" | "flashcards.good" | "flashcards.easy";
+  className: string;
+}[] = [
+  { value: "again", labelKey: "flashcards.again", className: "bg-review-again hover:bg-review-again/90 text-review-again-foreground" },
+  { value: "hard", labelKey: "flashcards.hard", className: "bg-review-hard hover:bg-review-hard/90 text-review-hard-foreground" },
+  { value: "good", labelKey: "flashcards.good", className: "bg-review-good hover:bg-review-good/90 text-review-good-foreground" },
+  { value: "easy", labelKey: "flashcards.easy", className: "bg-success hover:bg-success/90 text-success-foreground" },
 ];
 
 const RATING_SHORTCUTS = ["1", "2", "3", "4"] as const;
@@ -38,9 +49,10 @@ type FlashcardTab = "review" | "all-cards";
 // ── Helpers ──────────────────────────────────────────────
 
 function getMaturity(item: VocabItem): "new" | "learning" | "mature" {
-  if (item.times_reviewed <= 1) return "new";
-  if (item.times_reviewed <= 5) return "learning";
-  return "mature";
+  const reps = inferVocabRepetitions(item);
+  if (reps === 0) return "new";
+  if (item.interval >= 21) return "mature";
+  return "learning";
 }
 
 function isDue(item: VocabItem): boolean {
@@ -64,10 +76,44 @@ export function FlashcardReview({ onContextChange }: { onContextChange?: (contex
   const [tab, setTab] = useState<FlashcardTab>("review");
   const [vocabVersion, setVocabVersion] = useState(0);
   const [allVocab, setAllVocab] = useState<VocabItem[]>([]);
+  const [toastMessage, setToastMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     getVocabulary().then(setAllVocab);
   }, [vocabVersion]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((type: "success" | "error", text: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage({ type, text });
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 3000);
+  }, []);
+
+  const handleExportAnki = useCallback(() => {
+    try {
+      exportVocabularyToAnkiTsv(allVocab);
+      showToast("success", t("flashcards.ankiDownloaded"));
+    } catch (error) {
+      console.error("Failed to export Anki file:", error);
+      showToast("error", t("flashcards.ankiDownloadFailed"));
+    }
+  }, [allVocab, showToast, t]);
   const dueCount = useMemo(
     () => allVocab.filter((v) => isDue(v)).length,
     [allVocab]
@@ -111,6 +157,13 @@ export function FlashcardReview({ onContextChange }: { onContextChange?: (contex
 
   return (
     <div className="flex h-full max-w-3xl mx-auto flex-col px-4 py-4">
+      {toastMessage && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <Toast tone={toastMessage.type === "success" ? "success" : "destructive"}>
+            {toastMessage.text}
+          </Toast>
+        </div>
+      )}
       <div className="flex flex-1 min-h-0 flex-col gap-4">
         <Card className="w-full gap-0 py-0">
           <CardContent className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -128,28 +181,41 @@ export function FlashcardReview({ onContextChange }: { onContextChange?: (contex
               </p>
             </div>
 
-            <div className="ml-auto inline-flex overflow-hidden rounded-md border bg-background shadow-xs">
+            <div className="ml-auto flex items-center gap-2">
               <Button
                 type="button"
                 size="sm"
-                variant={tab === "review" ? "default" : "ghost"}
-                className="rounded-none border-0 shadow-none"
-                aria-pressed={tab === "review"}
-                onClick={() => setTab("review")}
+                variant="outline"
+                onClick={handleExportAnki}
+                disabled={allVocab.length === 0}
               >
-                {t("common.review")}
+                <Download className="size-3.5 mr-1" />
+                {t("common.exportAnki")}
               </Button>
 
-              <Button
-                type="button"
-                size="sm"
-                variant={tab === "all-cards" ? "default" : "ghost"}
-                className="rounded-none border-0 border-l shadow-none"
-                aria-pressed={tab === "all-cards"}
-                onClick={() => setTab("all-cards")}
-              >
-                {t("common.allCards")}
-              </Button>
+              <div className="inline-flex overflow-hidden rounded-md border bg-background shadow-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={tab === "review" ? "default" : "ghost"}
+                  className="rounded-none border-0 shadow-none"
+                  aria-pressed={tab === "review"}
+                  onClick={() => setTab("review")}
+                >
+                  {t("common.review")}
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={tab === "all-cards" ? "default" : "ghost"}
+                  className="rounded-none border-0 border-l shadow-none"
+                  aria-pressed={tab === "all-cards"}
+                  onClick={() => setTab("all-cards")}
+                >
+                  {t("common.allCards")}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -197,6 +263,8 @@ function ReviewTab({
   const [results, setResults] = useState<SenseiFlashcardResult[]>([]);
   const [isAnswerVisible, setIsAnswerVisible] = useState(false);
   const [hasRevealedCurrentCard, setHasRevealedCurrentCard] = useState(false);
+  const [isRating, setIsRating] = useState(false);
+  const isRatingRef = useRef(false);
   const reviewStartedAtRef = useRef<number | null>(null);
   const sessionSavedRef = useRef(false);
 
@@ -211,20 +279,48 @@ function ReviewTab({
   const currentCard = cards[currentIndex] ?? null;
   const progress = cards.length > 0 ? currentIndex / cards.length : 0;
 
+  const ratingIntervalLabels = useMemo<Record<SRSRating, string>>(() => {
+    if (!currentCard) {
+      return { again: "", hard: "", good: "", easy: "" };
+    }
+    const reps = inferVocabRepetitions(currentCard);
+    return {
+      again: formatReviewInterval(
+        calculateSM2("again", currentCard.interval, currentCard.ease_factor, currentCard.times_reviewed, reps).interval
+      ),
+      hard: formatReviewInterval(
+        calculateSM2("hard", currentCard.interval, currentCard.ease_factor, currentCard.times_reviewed, reps).interval
+      ),
+      good: formatReviewInterval(
+        calculateSM2("good", currentCard.interval, currentCard.ease_factor, currentCard.times_reviewed, reps).interval
+      ),
+      easy: formatReviewInterval(
+        calculateSM2("easy", currentCard.interval, currentCard.ease_factor, currentCard.times_reviewed, reps).interval
+      ),
+    };
+  }, [currentCard]);
+
   const handleRate = useCallback(
     async (rating: SRSRating) => {
-      if (!currentCard) return;
+      if (!currentCard || isRatingRef.current) return;
 
-      await reviewVocabItem(currentCard, rating);
-      setResults((prev) => [...prev, { word: currentCard.word, rating }]);
-      setIsAnswerVisible(false);
-      setHasRevealedCurrentCard(false);
+      isRatingRef.current = true;
+      setIsRating(true);
+      try {
+        await reviewVocabItem(currentCard, rating);
+        setResults((prev) => [...prev, { word: currentCard.word, rating }]);
+        setIsAnswerVisible(false);
+        setHasRevealedCurrentCard(false);
 
-      if (currentIndex + 1 >= cards.length) {
-        setState("complete");
-        onReviewComplete();
-      } else {
-        setCurrentIndex((i) => i + 1);
+        if (currentIndex + 1 >= cards.length) {
+          setState("complete");
+          onReviewComplete();
+        } else {
+          setCurrentIndex((i) => i + 1);
+        }
+      } finally {
+        isRatingRef.current = false;
+        setIsRating(false);
       }
     },
     [currentCard, currentIndex, cards.length, onReviewComplete]
@@ -398,13 +494,13 @@ function ReviewTab({
                 className={`flex h-auto flex-col py-2.5 transition-opacity ${isAnswerVisible ? "opacity-100" : "opacity-0"} ${!isAnswerVisible ? "invisible" : ""} ${r.className}`}
                 onClick={() => handleRate(r.value)}
                 aria-keyshortcuts={RATING_SHORTCUTS[index]}
-                disabled={!isAnswerVisible}
+                disabled={!isAnswerVisible || isRating}
                 tabIndex={isAnswerVisible ? 0 : -1}
               >
                 <span className="text-sm font-medium">
                   {RATING_SHORTCUTS[index]} {t(r.labelKey)}
                 </span>
-                <span className="text-[10px] opacity-80">{r.sublabel}</span>
+                <span className="text-[10px] opacity-80">{ratingIntervalLabels[r.value]}</span>
               </Button>
             ))}
           </div>

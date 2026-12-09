@@ -27,6 +27,7 @@ export interface VocabItem {
   next_review: string;
   times_seen_in_conversation: number;
   times_reviewed: number;
+  repetitions: number;
 }
 
 // JLPT levels
@@ -171,7 +172,7 @@ export interface GrammarPoint {
 
 export interface SessionFeedback {
   grammar_points: GrammarPoint[];
-  vocabulary: Omit<VocabItem, "id" | "interval" | "ease_factor" | "next_review" | "times_seen_in_conversation" | "times_reviewed">[];
+  vocabulary: Omit<VocabItem, "id" | "interval" | "ease_factor" | "next_review" | "times_seen_in_conversation" | "times_reviewed" | "repetitions">[];
   fluency_notes: string[];
   summary: {
     topics_covered: string[];

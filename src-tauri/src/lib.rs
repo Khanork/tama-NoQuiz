@@ -193,6 +193,21 @@ CREATE INDEX IF NOT EXISTS idx_quizzes_updated_at ON quizzes(updated_at DESC);
         "#,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 11,
+            description: "Add consecutive repetitions tracking for SRS vocab items",
+            sql: r#"
+ALTER TABLE vocab_items ADD COLUMN repetitions INTEGER NOT NULL DEFAULT 0;
+UPDATE vocab_items
+SET repetitions = CASE
+  WHEN interval_days >= 6 THEN 2
+  WHEN times_reviewed > 0 THEN 1
+  ELSE 0
+END
+WHERE repetitions = 0;
+        "#,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 

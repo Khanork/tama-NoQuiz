@@ -170,7 +170,8 @@ function isVocabItem(value: unknown): value is VocabItem {
     isNumber(value.ease_factor) &&
     isString(value.next_review) &&
     isNumber(value.times_seen_in_conversation) &&
-    isNumber(value.times_reviewed)
+    isNumber(value.times_reviewed) &&
+    (value.repetitions === undefined || isNumber(value.repetitions))
   );
 }
 

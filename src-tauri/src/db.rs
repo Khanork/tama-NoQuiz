@@ -97,6 +97,22 @@ pub struct VocabItemPayload {
     pub next_review: String,
     pub times_seen_in_conversation: i64,
     pub times_reviewed: i64,
+    #[serde(default)]
+    pub repetitions: Option<i64>,
+}
+
+fn resolve_vocab_repetitions(item: &VocabItemPayload) -> i64 {
+    item.repetitions
+        .unwrap_or_else(|| {
+            if item.interval >= 6.0 {
+                2
+            } else if item.times_reviewed > 0 {
+                1
+            } else {
+                0
+            }
+        })
+        .max(0)
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,10 +370,11 @@ pub async fn replace_account_bundle_in_pool(
     .map_err(|e| format!("Failed to update user_profile: {e}"))?;
 
     for item in &bundle.vocabulary {
+        let repetitions = resolve_vocab_repetitions(item);
         sqlx::query(
             r#"INSERT INTO vocab_items
-                (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+                (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed, repetitions)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"#,
         )
         .bind(&item.id)
         .bind(&item.word)
@@ -370,6 +387,7 @@ pub async fn replace_account_bundle_in_pool(
         .bind(&item.next_review)
         .bind(item.times_seen_in_conversation)
         .bind(item.times_reviewed)
+        .bind(repetitions)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to insert vocab item `{}`: {e}", item.id))?;
@@ -676,10 +694,11 @@ pub async fn migrate_legacy_entry_in_pool(
             let items: Vec<VocabItemPayload> = serde_json::from_value(payload)
                 .map_err(|e| format!("Invalid legacy vocabulary payload: {e}"))?;
             for v in items {
+                let repetitions = resolve_vocab_repetitions(&v);
                 sqlx::query(
                     r#"INSERT OR IGNORE INTO vocab_items
-                        (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed)
-                       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"#,
+                        (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed, repetitions)
+                       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"#,
                 )
                 .bind(&v.id)
                 .bind(&v.word)
@@ -692,6 +711,7 @@ pub async fn migrate_legacy_entry_in_pool(
                 .bind(&v.next_review)
                 .bind(v.times_seen_in_conversation)
                 .bind(v.times_reviewed)
+                .bind(repetitions)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| format!("Failed to migrate vocab `{}`: {e}", v.id))?;
@@ -1040,6 +1060,99 @@ mod tests {
             assert_eq!(
                 session_count, 1,
                 "original sessions must remain untouched after rollback"
+            );
+
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn replace_account_bundle_restores_legacy_backup_without_repetitions() {
+        run_async(async {
+            let tmp = TempDb::new("legacy_backup_repetitions");
+            let pool = setup_test_pool(&tmp.path).await;
+
+            // Legacy v1.3.9 backup items omit `repetitions`; one modern item includes it explicitly.
+            let mut bundle_val = sample_bundle_json();
+            bundle_val["vocabulary"] = json!([
+                {
+                    "id": "legacy-new",
+                    "word": "水",
+                    "reading": "みず",
+                    "meaning": "water",
+                    "example": "",
+                    "source_session": "",
+                    "interval": 1,
+                    "ease_factor": 2.5,
+                    "next_review": "2026-01-01",
+                    "times_seen_in_conversation": 0,
+                    "times_reviewed": 0
+                },
+                {
+                    "id": "legacy-learning",
+                    "word": "お茶",
+                    "reading": "おちゃ",
+                    "meaning": "tea",
+                    "example": "",
+                    "source_session": "",
+                    "interval": 3,
+                    "ease_factor": 2.4,
+                    "next_review": "2026-01-04",
+                    "times_seen_in_conversation": 1,
+                    "times_reviewed": 1
+                },
+                {
+                    "id": "legacy-mature",
+                    "word": "予約",
+                    "reading": "よやく",
+                    "meaning": "reservation",
+                    "example": "",
+                    "source_session": "",
+                    "interval": 14,
+                    "ease_factor": 2.5,
+                    "next_review": "2026-01-15",
+                    "times_seen_in_conversation": 2,
+                    "times_reviewed": 4
+                },
+                {
+                    "id": "modern-explicit",
+                    "word": "駅",
+                    "reading": "えき",
+                    "meaning": "station",
+                    "example": "",
+                    "source_session": "",
+                    "interval": 1,
+                    "ease_factor": 2.1,
+                    "next_review": "2026-01-02",
+                    "times_seen_in_conversation": 0,
+                    "times_reviewed": 5,
+                    "repetitions": 0
+                }
+            ]);
+
+            let bundle: AccountBundlePayload =
+                serde_json::from_value(bundle_val).expect("parse legacy backup");
+            replace_account_bundle_in_pool(&pool, &bundle)
+                .await
+                .expect("restore legacy backup");
+
+            let rows: Vec<(String, i64)> =
+                sqlx::query("SELECT id, repetitions FROM vocab_items ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .expect("query repetitions")
+                    .into_iter()
+                    .map(|r| (r.get(0), r.get(1)))
+                    .collect();
+
+            assert_eq!(
+                rows,
+                vec![
+                    ("legacy-learning".to_string(), 1),
+                    ("legacy-mature".to_string(), 2),
+                    ("legacy-new".to_string(), 0),
+                    ("modern-explicit".to_string(), 0),
+                ]
             );
 
             pool.close().await;

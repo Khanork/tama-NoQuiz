@@ -151,9 +151,12 @@ interface VocabRow {
   next_review: string;
   times_seen_in_conversation: number;
   times_reviewed: number;
+  repetitions?: number;
 }
 
 function rowToVocab(row: VocabRow): VocabItem {
+  const inferredRepetitions =
+    row.interval_days >= 6 ? 2 : row.times_reviewed > 0 ? 1 : 0;
   return {
     id: row.id,
     word: row.word,
@@ -166,6 +169,10 @@ function rowToVocab(row: VocabRow): VocabItem {
     next_review: row.next_review,
     times_seen_in_conversation: row.times_seen_in_conversation,
     times_reviewed: row.times_reviewed,
+    repetitions:
+      typeof row.repetitions === "number" && Number.isFinite(row.repetitions)
+        ? Math.max(0, Math.floor(row.repetitions))
+        : inferredRepetitions,
   };
 }
 
@@ -176,15 +183,15 @@ export async function getVocabulary(): Promise<VocabItem[]> {
 }
 
 export async function addVocabItem(
-  item: Omit<VocabItem, "id" | "interval" | "ease_factor" | "next_review" | "times_seen_in_conversation" | "times_reviewed">
+  item: Omit<VocabItem, "id" | "interval" | "ease_factor" | "next_review" | "times_seen_in_conversation" | "times_reviewed" | "repetitions">
 ): Promise<VocabItem> {
   const d = await getDb();
   const id = crypto.randomUUID();
   const now = formatLocalDate();
   await d.execute(
-    `INSERT INTO vocab_items (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [id, item.word, item.reading, item.meaning, item.example, item.source_session, 1, 2.5, now, 0, 0]
+    `INSERT INTO vocab_items (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed, repetitions)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [id, item.word, item.reading, item.meaning, item.example, item.source_session, 1, 2.5, now, 0, 0, 0]
   );
   return {
     ...item,
@@ -194,6 +201,7 @@ export async function addVocabItem(
     next_review: now,
     times_seen_in_conversation: 0,
     times_reviewed: 0,
+    repetitions: 0,
   };
 }
 
@@ -209,13 +217,13 @@ export async function updateVocabItem(id: string, updates: Partial<VocabItem>): 
     `UPDATE vocab_items SET
       word = $1, reading = $2, meaning = $3, example = $4, source_session = $5,
       interval_days = $6, ease_factor = $7, next_review = $8,
-      times_seen_in_conversation = $9, times_reviewed = $10
-    WHERE id = $11`,
+      times_seen_in_conversation = $9, times_reviewed = $10, repetitions = $11
+    WHERE id = $12`,
     [
       updated.word, updated.reading, updated.meaning, updated.example,
       updated.source_session, updated.interval, updated.ease_factor,
       updated.next_review, updated.times_seen_in_conversation,
-      updated.times_reviewed, id,
+      updated.times_reviewed, updated.repetitions, id,
     ]
   );
   return updated;
