@@ -30,11 +30,13 @@ function renderMarkdown(text: string): ReactNode[] {
 interface TranscriptBubblesProps {
   messages: Message[];
   visibleCount?: number;
+  onReplayAudio?: (text: string) => Promise<void>;
 }
 
 export function TranscriptBubbles({
   messages,
   visibleCount = 3,
+  onReplayAudio,
 }: TranscriptBubblesProps) {
   const { locale, t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -89,7 +91,11 @@ export function TranscriptBubbles({
   const handleReplay = async (message: Message) => {
     setPlayingId(message.id);
     try {
-      await speak(message.content);
+      if (onReplayAudio) {
+        await onReplayAudio(message.content);
+      } else {
+        await speak(message.content);
+      }
     } catch (err) {
       console.error("Replay error:", err);
     } finally {

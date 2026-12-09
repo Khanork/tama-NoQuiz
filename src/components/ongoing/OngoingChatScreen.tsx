@@ -8,8 +8,7 @@ import { VoiceVisualizer } from "@/components/conversation/VoiceVisualizer";
 import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { PushToTalkControl } from "@/components/conversation/PushToTalkControl";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
-import { useVADRecorder } from "@/hooks/useVADRecorder";
-import { usePushToTalkHotkey } from "@/hooks/usePushToTalkHotkey";
+import { useVoiceTurnController } from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { buildOngoingChatSenseiViewContext } from "@/services/sensei-context";
@@ -21,7 +20,8 @@ import {
   ONGOING_CHAT_SUMMARIZE_THRESHOLD,
   ONGOING_CHAT_KEEP_AFTER_SUMMARIZE,
 } from "@/services/claude";
-import { initializeTTS, speak, stopCurrentAudio } from "@/services/tts";
+import { initializeTTS, speak } from "@/services/tts";
+import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
 import type { Message, OngoingChat, SenseiViewContext, UserProfile } from "@/types";
@@ -53,10 +53,6 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   const [draftMessage, setDraftMessage] = useState("");
 
   // Voice mode state
-  const [voiceConvState, setVoiceConvState] = useState<
-    "idle" | "listening" | "transcribing" | "thinking" | "speaking"
-  >("idle");
-  const [amplitude, setAmplitude] = useState(0);
   const [showCaptions, setShowCaptions] = useState(true);
 
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -64,6 +60,11 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   const sessionEndedRef = useRef(false);
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  useEffect(() => {
+    return () => {
+      sessionEndedRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     initializeTTS().then((r) => setTtsAvailable(r.available)).catch(() => {});
@@ -198,107 +199,62 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   );
 
   // --- Voice mode handler ---
-  const handleVoiceTranscription = useCallback(
+  const handleVoiceSubmitTurn = useCallback(
     async (transcript: string) => {
-      if (sessionEndedRef.current) return;
-      if (!transcript?.trim()) {
-        setVoiceConvState("listening");
-        return;
-      }
-
-      setVoiceConvState("thinking");
+      if (sessionEndedRef.current) return undefined;
       const result = await sendAndRespond(transcript);
-
-      if (sessionEndedRef.current) return;
-
-      if (result && ttsAvailable) {
-        setVoiceConvState("speaking");
-        try {
-          await speak(result.response, { onAmplitude: setAmplitude });
-        } catch (err) {
-          console.error("TTS error:", err);
-        }
-      }
-
-      if (sessionEndedRef.current) return;
-      setVoiceConvState("listening");
-      setAmplitude(0);
+      if (sessionEndedRef.current) return undefined;
+      return result?.response;
     },
-    [sendAndRespond, ttsAvailable]
+    [sendAndRespond]
   );
 
   const {
+    conversationState: voiceConvState,
+    amplitude,
     isListening,
-    isSpeaking: userIsSpeaking,
-    start: startVAD,
-    stop: stopVAD,
-    pause: pauseVAD,
-    resume: resumeVAD,
+    isUserSpeaking: userIsSpeaking,
     isPushToTalkActive,
     isPushToTalkFinalizing,
+    pushToTalkDisabled,
     beginPushToTalk,
     endPushToTalk,
-  } = useVADRecorder({
-    recordingMode: voiceInputMode,
-    onSpeechStart: () => {
-      if (voiceConvState === "speaking") {
-        stopCurrentAudio();
-        setVoiceConvState("listening");
-      }
-    },
-    onSpeechEnd: () => {
-      setVoiceConvState("transcribing");
-    },
-    onTranscription: handleVoiceTranscription,
-    onAmplitude: setAmplitude,
+    startVoice,
+    stopVoice,
+    replayMessageAudio,
+  } = useVoiceTurnController({
+    active: inputMode === "voice",
+    voiceInputMode,
+    ttsAvailable,
+    onSubmitTurn: handleVoiceSubmitTurn,
+    onError: setError,
   });
-
-  const pushToTalkDisabled =
-    voiceConvState !== "listening" || !isListening || isPushToTalkFinalizing;
-
-  usePushToTalkHotkey({
-    enabled: inputMode === "voice" && voiceInputMode === "push-to-talk",
-    disabled: pushToTalkDisabled,
-    onPressStart: () => void beginPushToTalk(),
-    onPressEnd: () => void endPushToTalk(),
-  });
-
-  useEffect(() => {
-    if (inputMode !== "voice") return;
-    if (voiceConvState === "listening" && isListening) {
-      resumeVAD();
-    } else if (voiceConvState !== "listening" && isListening) {
-      pauseVAD();
-    }
-  }, [voiceConvState, inputMode, isListening, pauseVAD, resumeVAD]);
 
   const handleSwitchToVoice = useCallback(async () => {
     setError(null);
     setInputMode("voice");
-    setVoiceConvState("listening");
     try {
-      await startVAD();
+      await startVoice({
+        startPaused: false,
+        initialState: "listening",
+        requireWhisperLoaded: getTranscriptionEngine() === "local",
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
       setInputMode("text");
-      setVoiceConvState("idle");
     }
-  }, [startVAD, t]);
+  }, [startVoice, t]);
 
   const handleSwitchToText = useCallback(() => {
-    stopVAD();
-    stopCurrentAudio();
+    void stopVoice();
     setInputMode("text");
-    setVoiceConvState("idle");
-    setAmplitude(0);
-  }, [stopVAD]);
+  }, [stopVoice]);
 
   const handleEndSession = useCallback(async () => {
     if (!chat) { onBack(); return; }
 
     sessionEndedRef.current = true;
-    stopVAD();
-    stopCurrentAudio();
+    await stopVoice();
 
     if (messagesRef.current.length > ONGOING_CHAT_SUMMARIZE_THRESHOLD) {
       setIsSummarizing(true);
@@ -328,7 +284,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       });
     }
     onBack();
-  }, [chat, onBack, stopVAD]);
+  }, [chat, onBack, stopVoice]);
 
   const newMessageCount = chat ? chat.totalMessages - (chat.lastFeedbackAtTotal ?? 0) : 0;
   const feedbackMessages = chat
@@ -405,7 +361,11 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
             }`}
           >
             <div className="flex-1 min-h-0">
-              <TranscriptBubbles messages={messages} visibleCount={4} />
+              <TranscriptBubbles
+                messages={messages}
+                visibleCount={4}
+                onReplayAudio={replayMessageAudio}
+              />
             </div>
           </div>
         </div>

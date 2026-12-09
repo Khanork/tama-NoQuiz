@@ -14,8 +14,7 @@ import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { BrailleLoader } from "@/components/ui/braille-loader";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { localizeScenario } from "@/data/scenarios";
-import { useVADRecorder } from "@/hooks/useVADRecorder";
-import { usePushToTalkHotkey } from "@/hooks/usePushToTalkHotkey";
+import { useVoiceTurnController } from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import {
   buildShadowPreviewSenseiViewContext,
@@ -40,17 +39,6 @@ import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw } from "lucide-reac
 
 type InputMode = "voice" | "text";
 
-type ConversationState =
-  | "idle"
-  | "listening"
-  | "transcribing"
-  | "thinking"
-  | "speaking";
-
-// Rust VAD emits a chunk after 800 ms of silence. This additional window treats
-// that event as a possible pause instead of immediately ending the learner's turn.
-const VOICE_CONTINUATION_GRACE_MS = 1200;
-
 interface VoiceModeScreenProps {
   scenario: Scenario;
   onEndSession?: (messages: Message[], scenario: Scenario) => void;
@@ -65,8 +53,6 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   const [runMode, setRunMode] = useState<ScenarioRunMode>("conversation");
   const [inputMode, setInputMode] = useState<InputMode>("voice");
   const [voiceInputMode] = useState(getVoiceInputMode);
-  const [conversationState, setConversationState] = useState<ConversationState>("idle");
-  const [amplitude, setAmplitude] = useState(0);
   const [ttsStatus, setTtsStatus] = useState<{
     available: boolean;
     speakerName: string;
@@ -85,64 +71,13 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
   const messagesRef = useRef<Message[]>([]);
   const sessionEndedRef = useRef(false);
-  const conversationStateRef = useRef<ConversationState>("idle");
-  const voiceTurnInFlightRef = useRef(false);
-  const voiceSpeechActiveRef = useRef(false);
-  const pendingVoiceTranscriptPartsRef = useRef<string[]>([]);
-  const pendingVoiceTranscriptionsRef = useRef(0);
-  const voiceContinuationElapsedRef = useRef(false);
-  const voiceContinuationTimerRef = useRef<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textComposerRef = useRef<HTMLFormElement>(null);
-  // Refs for VAD controls so handlers can call them synchronously without waiting for state/effect cycle
-  const pauseVADRef = useRef<() => void>(() => {});
-  const resumeVADRef = useRef<() => void>(() => {});
-  const getStartVADOptions = useCallback(
-    () => ({
-      requireWhisperLoaded: getTranscriptionEngine() === "local",
-    }),
-    []
-  );
-
-  const clearVoiceContinuationTimer = useCallback(() => {
-    if (voiceContinuationTimerRef.current !== null) {
-      window.clearTimeout(voiceContinuationTimerRef.current);
-      voiceContinuationTimerRef.current = null;
-    }
-  }, []);
-
-  const resetPendingVoiceTurn = useCallback(() => {
-    clearVoiceContinuationTimer();
-    voiceSpeechActiveRef.current = false;
-    pendingVoiceTranscriptPartsRef.current = [];
-    pendingVoiceTranscriptionsRef.current = 0;
-    voiceContinuationElapsedRef.current = false;
-    voiceTurnInFlightRef.current = false;
-  }, [clearVoiceContinuationTimer]);
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
-  useEffect(() => { conversationStateRef.current = conversationState; }, [conversationState]);
   useEffect(() => {
     getUserProfile().then(setUserProfile).catch(console.error);
   }, []);
-
-  useEffect(() => {
-    setDetailsExpanded(!scenario.isCustom);
-    setRunMode("conversation");
-    setStarted(false);
-    setMessages([]);
-    setConversationState("idle");
-    setInputMode("voice");
-    setError(null);
-    setShowCaptions(false);
-    setSpeakingMessageId(null);
-    setShadowScript(null);
-    setDraftMessage("");
-    sessionEndedRef.current = false;
-    resetPendingVoiceTurn();
-  }, [resetPendingVoiceTurn, scenario.id, scenario.isCustom]);
-
-  useEffect(() => clearVoiceContinuationTimer, [clearVoiceContinuationTimer]);
 
   useEffect(() => {
     getShadowScript(scenario.id)
@@ -158,48 +93,6 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         setShadowScript(null);
       });
   }, [scenario.id]);
-
-  useEffect(() => {
-    if (!started) {
-      if (runMode === "shadow") {
-        onContextChange?.(
-          buildShadowPreviewSenseiViewContext({
-            scenario,
-            locale,
-            level: userProfile?.jlpt_level,
-            ttsStatus: !ttsStatus.checked ? "checking" : ttsStatus.available ? "available" : "unavailable",
-            shadowScript,
-          })
-        );
-      } else {
-        onContextChange?.(
-          buildScenarioPreviewSenseiViewContext({
-            scenario,
-            locale,
-            level: userProfile?.jlpt_level,
-            vocabReviewEnabled: userProfile?.include_flashcard_vocab_in_conversations,
-            ttsStatus: !ttsStatus.checked ? "checking" : ttsStatus.available ? "available" : "unavailable",
-          })
-        );
-      }
-      return;
-    }
-
-    if (runMode === "shadow") {
-      return;
-    }
-
-    onContextChange?.(
-      buildScenarioConversationSenseiViewContext({
-        scenario,
-        locale,
-        inputMode,
-        conversationState,
-        started,
-        messages,
-      })
-    );
-  }, [conversationState, inputMode, locale, messages, onContextChange, runMode, scenario, shadowScript, started, ttsStatus.available, ttsStatus.checked, userProfile]);
 
   useEffect(() => {
     async function checkTTS() {
@@ -342,85 +235,15 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     [scenario, t, userProfile]
   );
 
-  const respondToVoiceTurn = useCallback(
+  const handleVoiceSubmitTurn = useCallback(
     async (transcript: string) => {
-      try {
-        const result = await sendAndRespond(transcript);
-        if (sessionEndedRef.current) return;
-
-        if (result && ttsStatus.available) {
-          conversationStateRef.current = "speaking";
-          setConversationState("speaking");
-          try {
-            await speak(result.response, { onAmplitude: setAmplitude });
-          } catch (err) {
-            console.error("TTS error:", err);
-          }
-          // Wait for audio to fully clear before resuming mic
-          await new Promise((r) => setTimeout(r, 600));
-        }
-      } finally {
-        voiceTurnInFlightRef.current = false;
-        if (!sessionEndedRef.current) {
-          setAmplitude(0);
-          resumeVADRef.current();
-          conversationStateRef.current = "listening";
-          setConversationState("listening");
-        }
-      }
+      if (sessionEndedRef.current) return undefined;
+      const result = await sendAndRespond(transcript);
+      if (sessionEndedRef.current) return undefined;
+      return result?.response;
     },
-    [sendAndRespond, ttsStatus.available]
+    [sendAndRespond]
   );
-
-  const finalizePendingVoiceTurn = useCallback(() => {
-    if (
-      sessionEndedRef.current ||
-      voiceTurnInFlightRef.current ||
-      voiceSpeechActiveRef.current ||
-      !voiceContinuationElapsedRef.current ||
-      pendingVoiceTranscriptionsRef.current > 0
-    ) {
-      return;
-    }
-
-    clearVoiceContinuationTimer();
-    voiceContinuationElapsedRef.current = false;
-
-    const transcript = pendingVoiceTranscriptPartsRef.current.join("").trim();
-    pendingVoiceTranscriptPartsRef.current = [];
-
-    if (!transcript) {
-      conversationStateRef.current = "listening";
-      setConversationState("listening");
-      return;
-    }
-
-    // Only the settled, combined learner turn is allowed to reach the model.
-    voiceTurnInFlightRef.current = true;
-    pauseVADRef.current();
-    conversationStateRef.current = "thinking";
-    setConversationState("thinking");
-    void respondToVoiceTurn(transcript);
-  }, [clearVoiceContinuationTimer, respondToVoiceTurn]);
-
-  const scheduleVoiceTurnFinalization = useCallback(() => {
-    clearVoiceContinuationTimer();
-    voiceContinuationElapsedRef.current = false;
-    voiceContinuationTimerRef.current = window.setTimeout(() => {
-      voiceContinuationTimerRef.current = null;
-      voiceContinuationElapsedRef.current = true;
-      finalizePendingVoiceTurn();
-    }, VOICE_CONTINUATION_GRACE_MS);
-  }, [clearVoiceContinuationTimer, finalizePendingVoiceTurn]);
-
-  const handleVoiceTranscription = useCallback((transcript: string) => {
-    if (sessionEndedRef.current || voiceTurnInFlightRef.current) return;
-
-    const trimmed = transcript.trim();
-    if (trimmed) {
-      pendingVoiceTranscriptPartsRef.current.push(trimmed);
-    }
-  }, []);
 
   // --- Text submit handler ---
   const handleTextSubmit = useCallback(
@@ -441,127 +264,108 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   );
 
   const {
+    conversationState,
+    amplitude,
     isListening,
-    isSpeaking: userIsSpeaking,
-    isLoading: vadLoading,
-    error: vadError,
-    start: startVAD,
-    stop: stopVAD,
-    pause: pauseVAD,
-    resume: resumeVAD,
+    isUserSpeaking: userIsSpeaking,
+    vadLoading,
+    vadError,
     isPushToTalkActive,
     isPushToTalkFinalizing,
+    pushToTalkDisabled,
     beginPushToTalk,
     endPushToTalk,
-  } = useVADRecorder({
-    recordingMode: voiceInputMode,
-    onSpeechStart: () => {
-      voiceSpeechActiveRef.current = true;
-      voiceContinuationElapsedRef.current = false;
-      clearVoiceContinuationTimer();
-
-      if (conversationStateRef.current === "speaking") {
-        stopCurrentAudio();
-        conversationStateRef.current = "listening";
-        setConversationState("listening");
-      } else if (!voiceTurnInFlightRef.current) {
-        conversationStateRef.current = "listening";
-        setConversationState("listening");
-      }
-    },
-    onSpeechEnd: () => {
-      voiceSpeechActiveRef.current = false;
-      conversationStateRef.current = "transcribing";
-      setConversationState("transcribing");
-
-      if (voiceInputMode === "push-to-talk") {
-        voiceContinuationElapsedRef.current = true;
-      } else {
-        scheduleVoiceTurnFinalization();
-      }
-    },
-    onSpeechCancelled: () => {
-      voiceSpeechActiveRef.current = false;
-      if (
-        pendingVoiceTranscriptPartsRef.current.length > 0 ||
-        pendingVoiceTranscriptionsRef.current > 0
-      ) {
-        if (voiceInputMode === "push-to-talk") {
-          voiceContinuationElapsedRef.current = true;
-          finalizePendingVoiceTurn();
-        } else {
-          scheduleVoiceTurnFinalization();
-        }
-      } else if (!voiceTurnInFlightRef.current) {
-        conversationStateRef.current = "listening";
-        setConversationState("listening");
-      }
-    },
-    onTranscriptionStart: () => {
-      pendingVoiceTranscriptionsRef.current += 1;
-      if (!voiceTurnInFlightRef.current) {
-        conversationStateRef.current = "transcribing";
-        setConversationState("transcribing");
-      }
-    },
-    onTranscription: handleVoiceTranscription,
-    onTranscriptionSettled: () => {
-      pendingVoiceTranscriptionsRef.current = Math.max(
-        0,
-        pendingVoiceTranscriptionsRef.current - 1
-      );
-      finalizePendingVoiceTurn();
-    },
-    onAmplitude: setAmplitude,
-    onError: (message) => {
-      setError(message);
-      if (
-        !sessionEndedRef.current &&
-        !voiceTurnInFlightRef.current &&
-        !voiceSpeechActiveRef.current
-      ) {
-        conversationStateRef.current = "listening";
-        setConversationState("listening");
-      }
-    },
+    startVoice,
+    pauseVoice,
+    stopVoice,
+    resumeListening,
+    speakWithEchoGuard,
+    replayMessageAudio,
+  } = useVoiceTurnController({
+    active: inputMode === "voice" && started && runMode === "conversation",
+    voiceInputMode,
+    ttsAvailable: ttsStatus.available,
+    onSubmitTurn: handleVoiceSubmitTurn,
+    onError: setError,
   });
 
-  const pushToTalkDisabled =
-    conversationState !== "listening" || !isListening || isPushToTalkFinalizing;
-
-  usePushToTalkHotkey({
-    enabled: inputMode === "voice" && started && voiceInputMode === "push-to-talk",
-    disabled: pushToTalkDisabled,
-    onPressStart: () => void beginPushToTalk(),
-    onPressEnd: () => void endPushToTalk(),
-  });
-
-  // Keep refs in sync so handlers can call pause/resume synchronously
-  useEffect(() => { pauseVADRef.current = pauseVAD; }, [pauseVAD]);
-  useEffect(() => { resumeVADRef.current = resumeVAD; }, [resumeVAD]);
-
-  // Resume capture only after the current turn has fully returned to listening.
-  // Speech-end and TTS transitions pause capture synchronously in their handlers.
   useEffect(() => {
-    if (inputMode !== "voice" || !started) return;
-    if (conversationState === "listening" && isListening) {
-      resumeVAD();
+    setDetailsExpanded(!scenario.isCustom);
+    setRunMode("conversation");
+    setStarted(false);
+    setMessages([]);
+    setInputMode("voice");
+    setError(null);
+    setShowCaptions(false);
+    setSpeakingMessageId(null);
+    setShadowScript(null);
+    setDraftMessage("");
+    sessionEndedRef.current = false;
+    void stopVoice();
+  }, [scenario.id, scenario.isCustom, stopVoice]);
+
+  useEffect(() => {
+    return () => {
+      sessionEndedRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!started) {
+      if (runMode === "shadow") {
+        onContextChange?.(
+          buildShadowPreviewSenseiViewContext({
+            scenario,
+            locale,
+            level: userProfile?.jlpt_level,
+            ttsStatus: !ttsStatus.checked ? "checking" : ttsStatus.available ? "available" : "unavailable",
+            shadowScript,
+          })
+        );
+      } else {
+        onContextChange?.(
+          buildScenarioPreviewSenseiViewContext({
+            scenario,
+            locale,
+            level: userProfile?.jlpt_level,
+            vocabReviewEnabled: userProfile?.include_flashcard_vocab_in_conversations,
+            ttsStatus: !ttsStatus.checked ? "checking" : ttsStatus.available ? "available" : "unavailable",
+          })
+        );
+      }
+      return;
     }
-  }, [conversationState, inputMode, started, isListening, resumeVAD]);
+
+    if (runMode === "shadow") {
+      return;
+    }
+
+    onContextChange?.(
+      buildScenarioConversationSenseiViewContext({
+        scenario,
+        locale,
+        inputMode,
+        conversationState,
+        started,
+        messages,
+      })
+    );
+  }, [conversationState, inputMode, locale, messages, onContextChange, runMode, scenario, shadowScript, started, ttsStatus.available, ttsStatus.checked, userProfile]);
 
   // --- Start session (always starts in voice mode) ---
   const handleStartConversation = useCallback(async () => {
-    resetPendingVoiceTurn();
     setRunMode("conversation");
     setStarted(true);
     setError(null);
-    conversationStateRef.current = "thinking";
-    setConversationState("thinking");
+    sessionEndedRef.current = false;
 
     try {
       const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
-      await startVAD(getStartVADOptions());
-      pauseVADRef.current();
+      const token = await startVoice({
+        startPaused: true,
+        initialState: "thinking",
+        requireWhisperLoaded: getTranscriptionEngine() === "local",
+      });
 
       const systemPrompt = buildScenarioPrompt(
         scenario,
@@ -577,6 +381,8 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         ? await sendMessageWithTools([], systemPrompt)
         : await sendMessage([], systemPrompt);
 
+      if (sessionEndedRef.current) return;
+
       const assistantMessage: Message = {
         id: uuidv4(),
         role: "assistant",
@@ -586,73 +392,48 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
       setMessages([assistantMessage]);
 
       if (ttsStatus.available) {
-        // Pause VAD synchronously BEFORE speaking to prevent mic picking up TTS audio
-        pauseVADRef.current();
-        conversationStateRef.current = "speaking";
-        setConversationState("speaking");
-        try {
-          await speak(response, { onAmplitude: setAmplitude });
-        } catch (err) {
-          console.error("TTS error:", err);
-        }
-        // Wait for audio to fully clear before resuming mic
-        await new Promise((r) => setTimeout(r, 600));
+        const stillValid = await speakWithEchoGuard(response, token);
+        if (!stillValid || sessionEndedRef.current) return;
       }
 
-      setAmplitude(0);
-      resumeVADRef.current();
-      conversationStateRef.current = "listening";
-      setConversationState("listening");
+      resumeListening(token);
     } catch (err) {
       console.error("Error starting session:", err);
-      await stopVAD();
+      await stopVoice();
       setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
       setStarted(false);
-      conversationStateRef.current = "idle";
-      setConversationState("idle");
     }
-  }, [getStartVADOptions, resetPendingVoiceTurn, scenario, t, ttsStatus.available, startVAD, stopVAD, userProfile]);
+  }, [resumeListening, scenario, speakWithEchoGuard, startVoice, stopVoice, t, ttsStatus.available, userProfile]);
 
   // --- Mode switching ---
   const handleSwitchToText = useCallback(() => {
-    resetPendingVoiceTurn();
-    pauseVAD();
-    stopCurrentAudio();
+    pauseVoice();
     setInputMode("text");
-    conversationStateRef.current = "idle";
-    setConversationState("idle");
-    setAmplitude(0);
-  }, [pauseVAD, resetPendingVoiceTurn]);
+  }, [pauseVoice]);
 
   const handleSwitchToVoice = useCallback(async () => {
     setError(null);
     setInputMode("voice");
-    conversationStateRef.current = "listening";
-    setConversationState("listening");
     try {
-      if (!isListening) {
-        await startVAD(getStartVADOptions());
-      } else {
-        resumeVAD();
-      }
+      await startVoice({
+        startPaused: false,
+        initialState: "listening",
+        requireWhisperLoaded: getTranscriptionEngine() === "local",
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
       setInputMode("text");
-      conversationStateRef.current = "idle";
-      setConversationState("idle");
     }
-  }, [getStartVADOptions, isListening, startVAD, resumeVAD, t]);
+  }, [startVoice, t]);
 
   // --- End session ---
   const endSession = useCallback(() => {
     sessionEndedRef.current = true;
-    resetPendingVoiceTurn();
-    stopVAD();
-    stopCurrentAudio();
+    void stopVoice();
     if (onEndSession) {
       onEndSession(messages, scenario);
     }
-  }, [messages, scenario, onEndSession, resetPendingVoiceTurn, stopVAD]);
+  }, [messages, scenario, onEndSession, stopVoice]);
 
   // ── Setup screen ──
   if (!started) {
@@ -883,7 +664,11 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
             }`}
           >
             <div className="flex-1 min-h-0">
-              <TranscriptBubbles messages={messages} visibleCount={4} />
+              <TranscriptBubbles
+                messages={messages}
+                visibleCount={4}
+                onReplayAudio={replayMessageAudio}
+              />
             </div>
           </div>
         </div>
