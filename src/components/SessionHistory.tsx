@@ -6,6 +6,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Toast } from "@/components/ui/toast";
 import { useI18n } from "@/i18n";
+import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
 import {
   addVocabItem,
   getFlashcardReviewSessions,
@@ -121,8 +122,7 @@ function buildHistoryEntries(
 
   const ongoingEntries: HistoryEntry[] = chats
     .map((chat) => {
-      const pendingStart = Math.max(0, chat.lastFeedbackAtTotal ?? 0);
-      const pendingMessages = chat.messages.slice(pendingStart);
+      const pendingMessages = getPendingOngoingChatMessages(chat);
 
       if (pendingMessages.length === 0) {
         return null;

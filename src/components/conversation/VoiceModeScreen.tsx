@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -95,15 +96,42 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   }, [scenario.id]);
 
   useEffect(() => {
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+
     async function checkTTS() {
       try {
         const result = await initializeTTS();
-        setTtsStatus({ available: result.available, speakerName: result.speakerName, checked: true });
+        if (!disposed) {
+          setTtsStatus({ available: result.available, speakerName: result.speakerName, checked: true });
+        }
       } catch {
-        setTtsStatus({ available: false, speakerName: "", checked: true });
+        if (!disposed) {
+          setTtsStatus({ available: false, speakerName: "", checked: true });
+        }
       }
     }
-    checkTTS();
+
+    void checkTTS();
+
+    listen<boolean>("voicevox-status-changed", () => {
+      if (!disposed) {
+        void checkTTS();
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   const generateAndPersistShadowScript = useCallback(
@@ -352,58 +380,87 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     );
   }, [conversationState, inputMode, locale, messages, onContextChange, runMode, scenario, shadowScript, started, ttsStatus.available, ttsStatus.checked, userProfile]);
 
-  // --- Start session (always starts in voice mode) ---
-  const handleStartConversation = useCallback(async () => {
-    setRunMode("conversation");
-    setStarted(true);
-    setError(null);
-    sessionEndedRef.current = false;
+  // --- Start session (uses voice when TTS is available, falls back to text mode otherwise) ---
+  const handleStartConversation = useCallback(
+    async (requestedMode?: InputMode) => {
+      const startMode: InputMode =
+        requestedMode ?? (ttsStatus.available ? "voice" : "text");
+      setRunMode("conversation");
+      setInputMode(startMode);
+      setStarted(true);
+      setError(null);
+      sessionEndedRef.current = false;
 
-    try {
-      const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
-      const token = await startVoice({
-        startPaused: true,
-        initialState: "thinking",
-        requireWhisperLoaded: getTranscriptionEngine() === "local",
-      });
-
-      const systemPrompt = buildScenarioPrompt(
-        scenario,
-        userProfile?.jlpt_level || "N5",
-        userProfile?.auto_adjust_level || false,
-        "Start the conversation with a natural greeting in Japanese. Keep it simple and welcoming.",
-        userProfile?.response_length || "natural",
-        { name: userProfile?.name, age: userProfile?.age, aboutYou: userProfile?.aboutYou },
-        includeFlashcardVocab
-      );
-
-      const response = includeFlashcardVocab
-        ? await sendMessageWithTools([], systemPrompt)
-        : await sendMessage([], systemPrompt);
-
-      if (sessionEndedRef.current) return;
-
-      const assistantMessage: Message = {
-        id: uuidv4(),
-        role: "assistant",
-        content: response,
-        timestamp: new Date().toISOString(),
-      };
-      setMessages([assistantMessage]);
-
-      if (ttsStatus.available) {
-        const stillValid = await speakWithEchoGuard(response, token);
-        if (!stillValid || sessionEndedRef.current) return;
+      if (startMode === "text") {
+        setIsLoading(true);
       }
 
-      resumeListening(token);
-    } catch (err) {
-      console.error("Error starting session:", err);
-      await stopVoice();
-      setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
-      setStarted(false);
-    }
-  }, [resumeListening, scenario, speakWithEchoGuard, startVoice, stopVoice, t, ttsStatus.available, userProfile]);
+      try {
+        const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
+        const token =
+          startMode === "voice"
+            ? await startVoice({
+                startPaused: true,
+                initialState: "thinking",
+                requireWhisperLoaded: getTranscriptionEngine() === "local",
+              })
+            : undefined;
+
+        const systemPrompt = buildScenarioPrompt(
+          scenario,
+          userProfile?.jlpt_level || "N5",
+          userProfile?.auto_adjust_level || false,
+          "Start the conversation with a natural greeting in Japanese. Keep it simple and welcoming.",
+          userProfile?.response_length || "natural",
+          { name: userProfile?.name, age: userProfile?.age, aboutYou: userProfile?.aboutYou },
+          includeFlashcardVocab
+        );
+
+        const response = includeFlashcardVocab
+          ? await sendMessageWithTools([], systemPrompt)
+          : await sendMessage([], systemPrompt);
+
+        if (sessionEndedRef.current) return;
+
+        const assistantMessage: Message = {
+          id: uuidv4(),
+          role: "assistant",
+          content: response,
+          timestamp: new Date().toISOString(),
+        };
+        setMessages([assistantMessage]);
+
+        if (startMode === "voice") {
+          if (ttsStatus.available) {
+            const stillValid = await speakWithEchoGuard(response, token);
+            if (!stillValid || sessionEndedRef.current) return;
+          }
+          resumeListening(token);
+        } else if (ttsStatus.available) {
+          setSpeakingMessageId(assistantMessage.id);
+          try {
+            await speak(response);
+          } catch (err) {
+            console.error("TTS error:", err);
+          } finally {
+            setSpeakingMessageId(null);
+          }
+        }
+      } catch (err) {
+        console.error("Error starting session:", err);
+        if (startMode === "voice") {
+          await stopVoice();
+        }
+        setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
+        setStarted(false);
+      } finally {
+        if (startMode === "text") {
+          setIsLoading(false);
+        }
+      }
+    },
+    [resumeListening, scenario, speakWithEchoGuard, startVoice, stopVoice, t, ttsStatus.available, userProfile]
+  );
 
   // --- Mode switching ---
   const handleSwitchToText = useCallback(() => {
@@ -547,12 +604,14 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
               {runMode === "conversation" ? (
                 <Button
-                  onClick={handleStartConversation}
+                  onClick={() => void handleStartConversation()}
                   className="w-full"
                   size="lg"
-                  disabled={!ttsStatus.available || vadLoading}
+                  disabled={vadLoading || isLoading}
                 >
-                  {t("scenario.startSession")}
+                  {ttsStatus.checked && !ttsStatus.available
+                    ? `${t("scenario.startSession")} (${t("scenario.textMode")})`
+                    : t("scenario.startSession")}
                 </Button>
               ) : (
                 <div className="space-y-3 rounded-xl border bg-muted/20 p-4">

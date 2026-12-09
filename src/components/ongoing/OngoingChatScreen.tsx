@@ -11,6 +11,7 @@ import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { useVoiceTurnController } from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import { shouldSubmitOnEnter } from "@/lib/ime";
+import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
 import { buildOngoingChatSenseiViewContext } from "@/services/sensei-context";
 import {
   sendMessage,
@@ -286,10 +287,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     onBack();
   }, [chat, onBack, stopVoice]);
 
-  const newMessageCount = chat ? chat.totalMessages - (chat.lastFeedbackAtTotal ?? 0) : 0;
-  const feedbackMessages = chat
-    ? messages.slice(-Math.min(newMessageCount, messages.length))
-    : [];
+  const feedbackMessages = chat ? getPendingOngoingChatMessages(chat) : [];
   const hasFeedbackMessages = feedbackMessages.length > 0 && feedbackMessages.some(m => m.role === "user");
 
   const handleFeedbackGenerated = useCallback(async () => {
