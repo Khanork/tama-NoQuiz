@@ -315,6 +315,7 @@ export interface AccountPreferences {
   ttsSpeechRate?: number;
   sbv2BaseUrl: string;
   transcriptionEngine: "local" | "openai";
+  voiceInputMode?: "automatic" | "push-to-talk";
 }
 
 export interface AccountBundleV1 {

@@ -48,6 +48,7 @@ import {
   setStoredVoiceId,
 } from "@/services/tts";
 import { getTranscriptionEngine, setTranscriptionEngine } from "@/services/transcription";
+import { getVoiceInputMode, setVoiceInputMode } from "@/services/voice-input";
 import type {
   AccountBundleV1,
   AccountPreferences,
@@ -341,7 +342,10 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.ttsVoiceId === null || isString(value.ttsVoiceId)) &&
     (value.ttsSpeechRate === undefined || isNumber(value.ttsSpeechRate)) &&
     isString(value.sbv2BaseUrl) &&
-    (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai")
+    (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
+    (value.voiceInputMode === undefined ||
+      value.voiceInputMode === "automatic" ||
+      value.voiceInputMode === "push-to-talk")
   );
 }
 
@@ -404,6 +408,7 @@ export function getAccountPreferences(): AccountPreferences {
     ttsSpeechRate: getStoredSpeechRate(),
     sbv2BaseUrl: getSBV2BaseUrl(),
     transcriptionEngine: getTranscriptionEngine(),
+    voiceInputMode: getVoiceInputMode(),
   };
 }
 
@@ -430,6 +435,9 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
 
   setSBV2BaseUrl(preferences.sbv2BaseUrl);
   setTranscriptionEngine(preferences.transcriptionEngine);
+  if (preferences.voiceInputMode !== undefined) {
+    setVoiceInputMode(preferences.voiceInputMode);
+  }
 }
 
 export async function buildAccountBundle(): Promise<AccountBundleV1> {
