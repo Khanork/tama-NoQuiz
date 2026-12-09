@@ -1,3 +1,4 @@
+mod db;
 mod tts_manager;
 mod voice_session;
 mod whisper;
@@ -178,6 +179,20 @@ CREATE TABLE IF NOT EXISTS quizzes (
         "#,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 10,
+            description: "Add SQLite indexes for common queries",
+            sql: r#"
+CREATE INDEX IF NOT EXISTS idx_vocab_items_next_review ON vocab_items(next_review);
+CREATE INDEX IF NOT EXISTS idx_vocab_items_word ON vocab_items(word);
+CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(date DESC);
+CREATE INDEX IF NOT EXISTS idx_flashcard_review_sessions_date ON flashcard_review_sessions(date DESC);
+CREATE INDEX IF NOT EXISTS idx_ongoing_chats_last_active_at ON ongoing_chats(last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sensei_threads_last_active_at ON sensei_threads(last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quizzes_updated_at ON quizzes(updated_at DESC);
+        "#,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -297,9 +312,11 @@ pub fn run() {
                 )?;
             }
 
-            // Auto-load Whisper model and auto-start VOICEVOX at startup
+            // Configure SQLite WAL mode, auto-load Whisper model, and auto-start VOICEVOX at startup
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                db::ensure_wal_mode(&handle).await;
+
                 let whisper_state = handle.state::<WhisperModelState>();
                 whisper::auto_load_if_downloaded(&handle, &whisper_state).await;
 
@@ -328,6 +345,9 @@ pub fn run() {
             voice_session::resume_voice_session,
             voice_session::begin_push_to_talk,
             voice_session::end_push_to_talk,
+            db::replace_account_bundle,
+            db::clear_all_data,
+            db::migrate_legacy_local_storage_entry,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

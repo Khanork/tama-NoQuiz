@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import Database from "@tauri-apps/plugin-sql";
 import type {
   AccountBundleV1,
@@ -25,7 +26,8 @@ async function getDb(): Promise<Database> {
   if (!dbPromise) {
     dbPromise = (async () => {
       const loaded = await Database.load("sqlite:tama.db");
-      await migrateLocalStorage(loaded);
+      await loaded.execute("PRAGMA busy_timeout = 5000;");
+      await migrateLocalStorage();
       db = loaded;
       return loaded;
     })().catch((error) => {
@@ -724,199 +726,13 @@ export async function deleteSenseiThread(id: string): Promise<boolean> {
 // ── Clear All Data ──────────────────────────────────────────────────
 
 export async function clearAllData(): Promise<void> {
-  const d = await getDb();
-  await d.execute("DELETE FROM vocab_items");
-  await d.execute("DELETE FROM sessions");
-  await d.execute("DELETE FROM flashcard_review_sessions");
-  await d.execute("DELETE FROM study_plans");
-  await d.execute("DELETE FROM quizzes");
-  await d.execute("DELETE FROM custom_scenarios");
-  await d.execute("DELETE FROM shadow_scripts");
-  await d.execute("DELETE FROM ongoing_chats");
-  await d.execute("DELETE FROM sensei_threads");
-  await d.execute("UPDATE user_profile SET jlpt_level='N5', auto_adjust_level=0, estimated_level='beginner', response_length='natural', include_flashcard_vocab_in_conversations=1, user_name=NULL, age=NULL, about_you=NULL, interests='[]', topics_covered='[]', recent_struggles='[]', total_sessions=0, voicevox_speaker_id=NULL, voicevox_speaker_name=NULL WHERE id=1");
+  await getDb();
+  await invoke("clear_all_data");
 }
 
 export async function replaceAccountBundle(bundle: AccountBundleV1): Promise<void> {
-  const d = await getDb();
-  await d.execute("BEGIN");
-
-  try {
-    const profile = bundle.profile;
-
-    await d.execute("DELETE FROM vocab_items");
-    await d.execute("DELETE FROM sessions");
-    if (bundle.flashcardReviewSessions !== undefined) {
-      await d.execute("DELETE FROM flashcard_review_sessions");
-    }
-    if (bundle.studyPlans !== undefined) {
-      await d.execute("DELETE FROM study_plans");
-    }
-    await d.execute("DELETE FROM quizzes");
-    await d.execute("DELETE FROM custom_scenarios");
-    if (bundle.shadowScripts !== undefined) {
-      await d.execute("DELETE FROM shadow_scripts");
-    }
-    await d.execute("DELETE FROM ongoing_chats");
-    await d.execute("DELETE FROM sensei_threads");
-
-    await d.execute(
-      `UPDATE user_profile SET
-        jlpt_level = $1, auto_adjust_level = $2, estimated_level = $3,
-        response_length = $4, include_flashcard_vocab_in_conversations = $5,
-        user_name = $6, age = $7, about_you = $8,
-        interests = $9, topics_covered = $10, recent_struggles = $11,
-        total_sessions = $12, voicevox_speaker_id = $13, voicevox_speaker_name = $14
-      WHERE id = 1`,
-      [
-        profile.jlpt_level,
-        profile.auto_adjust_level ? 1 : 0,
-        profile.estimated_level,
-        profile.response_length,
-        profile.include_flashcard_vocab_in_conversations ? 1 : 0,
-        profile.name ?? null,
-        profile.age ?? null,
-        profile.aboutYou ?? null,
-        JSON.stringify(profile.interests),
-        JSON.stringify(profile.topics_covered),
-        JSON.stringify(profile.recent_struggles),
-        profile.total_sessions,
-        profile.voicevox_speaker_id ?? null,
-        profile.voicevox_speaker_name ?? null,
-      ]
-    );
-
-    for (const item of bundle.vocabulary) {
-      await d.execute(
-        `INSERT INTO vocab_items (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          item.id,
-          item.word,
-          item.reading,
-          item.meaning,
-          item.example,
-          item.source_session,
-          item.interval,
-          item.ease_factor,
-          item.next_review,
-          item.times_seen_in_conversation,
-          item.times_reviewed,
-        ]
-      );
-    }
-
-    for (const session of bundle.sessions) {
-      await d.execute(
-        `INSERT INTO sessions (id, date, scenario, messages, feedback, duration_seconds, run_mode)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          session.id,
-          session.date,
-          JSON.stringify(session.scenario),
-          JSON.stringify(session.messages),
-          session.feedback ? JSON.stringify(session.feedback) : null,
-          session.duration_seconds,
-          session.run_mode ?? "conversation",
-        ]
-      );
-    }
-
-    for (const review of bundle.flashcardReviewSessions ?? []) {
-      await d.execute(
-        `INSERT INTO flashcard_review_sessions (id, date, duration_seconds, results)
-         VALUES ($1, $2, $3, $4)`,
-        [review.id, review.date, review.duration_seconds, JSON.stringify(review.results)]
-      );
-    }
-
-    for (const plan of bundle.studyPlans ?? []) {
-      await d.execute(
-        `INSERT INTO study_plans (id, date, generated_at, plan_json)
-         VALUES ($1, $2, $3, $4)`,
-        [plan.id, plan.date, plan.generatedAt, JSON.stringify(plan)]
-      );
-    }
-
-    for (const scenario of bundle.customScenarios) {
-      await d.execute(
-        `INSERT INTO custom_scenarios (id, title, title_ja, description, setting, character_role, objectives, custom_prompt)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          scenario.id,
-          scenario.title,
-          scenario.title_ja,
-          scenario.description,
-          scenario.setting,
-          scenario.character_role,
-          JSON.stringify(scenario.objectives),
-          scenario.custom_prompt ?? null,
-        ]
-      );
-    }
-
-    for (const script of bundle.shadowScripts ?? []) {
-      await d.execute(
-        `INSERT INTO shadow_scripts (id, scenario_id, generated_at, turns, focus_phrases)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [
-          script.id,
-          script.scenarioId,
-          script.generatedAt,
-          JSON.stringify(script.turns),
-          JSON.stringify(script.focusPhrases),
-        ]
-      );
-    }
-
-    for (const quiz of bundle.quizzes ?? []) {
-      await d.execute(
-        `INSERT INTO quizzes (id, created_at, updated_at, quiz_json)
-         VALUES ($1, $2, $3, $4)`,
-        [quiz.id, quiz.createdAt, quiz.updatedAt, JSON.stringify(quiz)]
-      );
-    }
-
-    for (const chat of bundle.ongoingChats) {
-      await d.execute(
-        `INSERT INTO ongoing_chats (id, name, persona, messages, summary, created_at, last_active_at, total_messages, last_feedback_at_total)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [
-          chat.id,
-          chat.name,
-          chat.persona,
-          JSON.stringify(chat.messages),
-          chat.summary,
-          chat.createdAt,
-          chat.lastActiveAt,
-          chat.totalMessages,
-          chat.lastFeedbackAtTotal,
-        ]
-      );
-    }
-
-    const threads = bundle.senseiThreads ?? (bundle.sensei ? [bundle.sensei] : []);
-
-    for (const thread of threads) {
-      await d.execute(
-        `INSERT INTO sensei_threads (id, messages, summary, created_at, last_active_at, total_messages)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          thread.id,
-          JSON.stringify(thread.messages),
-          thread.summary,
-          thread.createdAt,
-          thread.lastActiveAt,
-          thread.totalMessages,
-        ]
-      );
-    }
-
-    await d.execute("COMMIT");
-  } catch (error) {
-    await d.execute("ROLLBACK");
-    throw error;
-  }
+  await getDb();
+  await invoke("replace_account_bundle", { bundle });
 }
 
 // ── localStorage → SQLite migration ─────────────────────────────────
@@ -929,104 +745,33 @@ const OLD_KEYS = {
   SESSIONS: "tama_sessions",
   CUSTOM_SCENARIOS: "tama_custom_scenarios",
   ONGOING_CHATS: "tama_ongoing_chats",
-};
+} as const;
 
-async function migrateLocalStorage(d: Database): Promise<void> {
+async function migrateLocalStorage(): Promise<void> {
   if (localStorage.getItem(LS_MIGRATION_KEY)) return;
   const hadLegacyData = Object.values(OLD_KEYS).some((key) => localStorage.getItem(key) !== null);
 
-  async function migrateKey(
-    key: string,
-    migrate: (json: string) => Promise<void>
-  ): Promise<boolean> {
+  async function migrateKey(key: string, kind: string): Promise<boolean> {
     const json = localStorage.getItem(key);
     if (json === null) return true;
 
-    await d.execute("BEGIN");
     try {
-      await migrate(json);
-      await d.execute("COMMIT");
+      const payload = JSON.parse(json) as unknown;
+      await invoke("migrate_legacy_local_storage_entry", { kind, payload });
       localStorage.removeItem(key);
       return true;
     } catch (error) {
-      await d.execute("ROLLBACK").catch(() => undefined);
       console.error(`Failed to migrate legacy data from ${key}; source data was preserved.`, error);
       return false;
     }
   }
 
   const results = [
-    await migrateKey(OLD_KEYS.USER_PROFILE, async (json) => {
-      const p = JSON.parse(json) as Partial<UserProfile>;
-      await d.execute(
-        `UPDATE user_profile SET
-          jlpt_level=$1, auto_adjust_level=$2, estimated_level=$3,
-          response_length=$4, include_flashcard_vocab_in_conversations=$5,
-          user_name=$6, age=$7, about_you=$8,
-          interests=$9, topics_covered=$10,
-          recent_struggles=$11, total_sessions=$12,
-          voicevox_speaker_id=$13, voicevox_speaker_name=$14
-        WHERE id=1`,
-        [
-          p.jlpt_level ?? DEFAULT_USER_PROFILE.jlpt_level,
-          p.auto_adjust_level ? 1 : 0,
-          p.estimated_level ?? DEFAULT_USER_PROFILE.estimated_level,
-          p.response_length ?? DEFAULT_USER_PROFILE.response_length,
-          p.include_flashcard_vocab_in_conversations === false ? 0 : 1,
-          p.name ?? null, p.age ?? null, p.aboutYou ?? null,
-          JSON.stringify(p.interests ?? []),
-          JSON.stringify(p.topics_covered ?? []),
-          JSON.stringify(p.recent_struggles ?? []),
-          p.total_sessions ?? 0,
-          p.voicevox_speaker_id ?? null,
-          p.voicevox_speaker_name ?? null,
-        ]
-      );
-    }),
-    await migrateKey(OLD_KEYS.VOCABULARY, async (json) => {
-      const items = JSON.parse(json) as VocabItem[];
-      if (!Array.isArray(items)) throw new Error("Legacy vocabulary is not an array");
-      for (const v of items) {
-        await d.execute(
-          `INSERT OR IGNORE INTO vocab_items (id, word, reading, meaning, example, source_session, interval_days, ease_factor, next_review, times_seen_in_conversation, times_reviewed)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-          [v.id, v.word, v.reading, v.meaning, v.example || "", v.source_session || "", v.interval, v.ease_factor, v.next_review, v.times_seen_in_conversation, v.times_reviewed]
-        );
-      }
-    }),
-    await migrateKey(OLD_KEYS.SESSIONS, async (json) => {
-      const sessions = JSON.parse(json) as Session[];
-      if (!Array.isArray(sessions)) throw new Error("Legacy sessions are not an array");
-      for (const s of sessions) {
-        await d.execute(
-          `INSERT OR IGNORE INTO sessions (id, date, scenario, messages, feedback, duration_seconds)
-           VALUES ($1,$2,$3,$4,$5,$6)`,
-          [s.id, s.date, JSON.stringify(s.scenario), JSON.stringify(s.messages), s.feedback ? JSON.stringify(s.feedback) : null, s.duration_seconds]
-        );
-      }
-    }),
-    await migrateKey(OLD_KEYS.CUSTOM_SCENARIOS, async (json) => {
-      const scenarios = JSON.parse(json) as Scenario[];
-      if (!Array.isArray(scenarios)) throw new Error("Legacy scenarios are not an array");
-      for (const sc of scenarios) {
-        await d.execute(
-          `INSERT OR IGNORE INTO custom_scenarios (id, title, title_ja, description, setting, character_role, objectives, custom_prompt)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [sc.id, sc.title, sc.title_ja, sc.description, sc.setting, sc.character_role, JSON.stringify(sc.objectives), sc.custom_prompt ?? null]
-        );
-      }
-    }),
-    await migrateKey(OLD_KEYS.ONGOING_CHATS, async (json) => {
-      const chats = JSON.parse(json) as OngoingChat[];
-      if (!Array.isArray(chats)) throw new Error("Legacy chats are not an array");
-      for (const c of chats) {
-        await d.execute(
-          `INSERT OR IGNORE INTO ongoing_chats (id, name, persona, messages, summary, created_at, last_active_at, total_messages, last_feedback_at_total)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [c.id, c.name, c.persona, JSON.stringify(c.messages), c.summary, c.createdAt, c.lastActiveAt, c.totalMessages, c.lastFeedbackAtTotal]
-        );
-      }
-    }),
+    await migrateKey(OLD_KEYS.USER_PROFILE, "user_profile"),
+    await migrateKey(OLD_KEYS.VOCABULARY, "vocabulary"),
+    await migrateKey(OLD_KEYS.SESSIONS, "sessions"),
+    await migrateKey(OLD_KEYS.CUSTOM_SCENARIOS, "custom_scenarios"),
+    await migrateKey(OLD_KEYS.ONGOING_CHATS, "ongoing_chats"),
   ];
 
   if (hadLegacyData && results.every(Boolean)) {
