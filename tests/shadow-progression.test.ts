@@ -1,45 +1,42 @@
-import assert from "node:assert/strict";
-import test from "node:test";
-import { resolveShadowProgression } from "../src/services/shadow-progression.ts";
+import { describe, expect, it } from "vitest";
+import { resolveShadowProgression } from "@/services/shadow-progression";
 
-test("reviewing a practice attempt holds the current turn for the learner", () => {
-  assert.deepEqual(
-    resolveShadowProgression(
-      { currentPairIndex: 1, phase: "transcribing" },
-      "attempt-reviewed",
-      3
-    ),
-    { currentPairIndex: 1, phase: "result" }
-  );
-});
+describe("resolveShadowProgression", () => {
+  it("holds the current turn for the learner after reviewing a practice attempt", () => {
+    expect(
+      resolveShadowProgression(
+        { currentPairIndex: 1, phase: "transcribing" },
+        "attempt-reviewed",
+        3
+      )
+    ).toEqual({ currentPairIndex: 1, phase: "result" });
+  });
 
-test("only an explicit continue advances a reviewed practice turn", () => {
-  assert.deepEqual(
-    resolveShadowProgression(
-      { currentPairIndex: 1, phase: "result" },
-      "continue",
-      3
-    ),
-    { currentPairIndex: 2, phase: "playing" }
-  );
+  it("advances a reviewed practice turn only on explicit continue", () => {
+    expect(
+      resolveShadowProgression(
+        { currentPairIndex: 1, phase: "result" },
+        "continue",
+        3
+      )
+    ).toEqual({ currentPairIndex: 2, phase: "playing" });
 
-  assert.deepEqual(
-    resolveShadowProgression(
-      { currentPairIndex: 1, phase: "waiting" },
-      "continue",
-      3
-    ),
-    { currentPairIndex: 1, phase: "waiting" }
-  );
-});
+    expect(
+      resolveShadowProgression(
+        { currentPairIndex: 1, phase: "waiting" },
+        "continue",
+        3
+      )
+    ).toEqual({ currentPairIndex: 1, phase: "waiting" });
+  });
 
-test("continuing the final reviewed turn completes the practice session", () => {
-  assert.deepEqual(
-    resolveShadowProgression(
-      { currentPairIndex: 2, phase: "result" },
-      "continue",
-      3
-    ),
-    { currentPairIndex: 2, phase: "complete" }
-  );
+  it("completes the practice session when continuing the final reviewed turn", () => {
+    expect(
+      resolveShadowProgression(
+        { currentPairIndex: 2, phase: "result" },
+        "continue",
+        3
+      )
+    ).toEqual({ currentPairIndex: 2, phase: "complete" });
+  });
 });
