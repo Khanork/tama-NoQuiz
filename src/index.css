@@ -1,0 +1,263 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-sans: "Geist", "M PLUS Rounded 1c", ui-sans-serif, system-ui, sans-serif;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --radius-2xl: calc(var(--radius) + 8px);
+    --radius-3xl: calc(var(--radius) + 12px);
+    --radius-4xl: calc(var(--radius) + 16px);
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-destructive-soft: var(--destructive-soft);
+    --color-destructive-soft-foreground: var(--destructive-soft-foreground);
+    --color-success: var(--success);
+    --color-success-foreground: var(--success-foreground);
+    --color-success-soft: var(--success-soft);
+    --color-success-soft-foreground: var(--success-soft-foreground);
+    --color-warning: var(--warning);
+    --color-warning-foreground: var(--warning-foreground);
+    --color-warning-soft: var(--warning-soft);
+    --color-warning-soft-foreground: var(--warning-soft-foreground);
+    --color-info: var(--info);
+    --color-info-foreground: var(--info-foreground);
+    --color-info-soft: var(--info-soft);
+    --color-info-soft-foreground: var(--info-soft-foreground);
+    --color-neutral: var(--neutral);
+    --color-neutral-foreground: var(--neutral-foreground);
+    --color-neutral-soft: var(--neutral-soft);
+    --color-neutral-soft-foreground: var(--neutral-soft-foreground);
+    --color-review-again: var(--review-again);
+    --color-review-again-foreground: var(--review-again-foreground);
+    --color-review-hard: var(--review-hard);
+    --color-review-hard-foreground: var(--review-hard-foreground);
+    --color-review-good: var(--review-good);
+    --color-review-good-foreground: var(--review-good-foreground);
+    --color-review-due: var(--review-due);
+    --color-review-due-foreground: var(--review-due-foreground);
+    --color-review-due-soft: var(--review-due-soft);
+    --color-review-due-soft-foreground: var(--review-due-soft-foreground);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+}
+
+:root {
+    --radius: 0.625rem;
+    --background: color-mix(in srgb, #9974B8 6%, white);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: #9974B8;
+    --primary-foreground: #ffffff;
+    --secondary: oklch(0.97 0 0);
+    --secondary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: color-mix(in srgb, #9974B8 20%, #6f6878);
+    --accent: color-mix(in srgb, #9974B8 14%, white);
+    --accent-foreground: #4d3565;
+    --destructive: #b85c76;
+    --destructive-foreground: #ffffff;
+    --destructive-soft: color-mix(in srgb, #b85c76 14%, white);
+    --destructive-soft-foreground: #8d4258;
+    --success: #5f806d;
+    --success-foreground: #ffffff;
+    --success-soft: #dce8e0;
+    --success-soft-foreground: #4f6b5a;
+    --warning: #c27a4f;
+    --warning-foreground: #ffffff;
+    --warning-soft: color-mix(in srgb, #c27a4f 16%, white);
+    --warning-soft-foreground: #8a5d20;
+    --info: #4f7ad9;
+    --info-foreground: #ffffff;
+    --info-soft: color-mix(in srgb, #4f7ad9 16%, white);
+    --info-soft-foreground: #46679f;
+    --neutral: #8b8395;
+    --neutral-foreground: #ffffff;
+    --neutral-soft: color-mix(in srgb, #9974B8 12%, #f5f2f8);
+    --neutral-soft-foreground: #6d6578;
+    --review-again: color-mix(in srgb, #b85c76 68%, #9974B8);
+    --review-again-foreground: #ffffff;
+    --review-hard: color-mix(in srgb, #c27a4f 62%, #9974B8);
+    --review-hard-foreground: #ffffff;
+    --review-good: color-mix(in srgb, #4f7ad9 54%, #9974B8);
+    --review-good-foreground: #ffffff;
+    --review-due: color-mix(in srgb, #c27a4f 72%, #9974B8);
+    --review-due-foreground: #ffffff;
+    --review-due-soft: color-mix(in srgb, #c27a4f 16%, white);
+    --review-due-soft-foreground: #8a5d3d;
+    --border: color-mix(in srgb, #9974B8 18%, #ddd7e6);
+    --input: color-mix(in srgb, #9974B8 16%, #ddd7e6);
+    --ring: #9974B8;
+    --chart-1: oklch(0.646 0.222 41.116);
+    --chart-2: oklch(0.6 0.118 184.704);
+    --chart-3: oklch(0.398 0.07 227.392);
+    --chart-4: oklch(0.828 0.189 84.429);
+    --chart-5: oklch(0.769 0.188 70.08);
+    --sidebar: oklch(0.985 0 0);
+    --sidebar-foreground: oklch(0.145 0 0);
+    --sidebar-primary: #9974B8;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: color-mix(in srgb, #9974B8 12%, white);
+    --sidebar-accent-foreground: #4d3565;
+    --sidebar-border: color-mix(in srgb, #9974B8 18%, #ddd7e6);
+    --sidebar-ring: #9974B8;
+    --shadow-card: 0 1px 2px rgba(77, 53, 101, 0.05), 0 10px 28px rgba(77, 53, 101, 0.04);
+}
+
+.dark {
+    --background: color-mix(in srgb, #9974B8 8%, #111111);
+    --foreground: oklch(0.985 0 0);
+    --card: color-mix(in srgb, #9974B8 10%, #17131b);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: color-mix(in srgb, #9974B8 10%, #17131b);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: #9974B8;
+    --primary-foreground: #ffffff;
+    --secondary: color-mix(in srgb, #9974B8 14%, #1a1620);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: color-mix(in srgb, #9974B8 12%, #1b1721);
+    --muted-foreground: color-mix(in srgb, #9974B8 28%, #b8b0c2);
+    --accent: color-mix(in srgb, #9974B8 18%, black);
+    --accent-foreground: #f4ecfb;
+    --destructive: #c97089;
+    --destructive-foreground: #ffffff;
+    --destructive-soft: color-mix(in srgb, #c97089 22%, #1b1721);
+    --destructive-soft-foreground: #f2c0cf;
+    --success: #8fb09c;
+    --success-foreground: #ffffff;
+    --success-soft: color-mix(in srgb, #8fb09c 22%, #1b1721);
+    --success-soft-foreground: #bed4c5;
+    --warning: #c18a62;
+    --warning-foreground: #ffffff;
+    --warning-soft: color-mix(in srgb, #c18a62 22%, #1b1721);
+    --warning-soft-foreground: #e7c9ad;
+    --info: #6f92df;
+    --info-foreground: #ffffff;
+    --info-soft: color-mix(in srgb, #6f92df 22%, #1b1721);
+    --info-soft-foreground: #d4dff9;
+    --neutral: #a59dae;
+    --neutral-foreground: #ffffff;
+    --neutral-soft: color-mix(in srgb, #a59dae 18%, #1b1721);
+    --neutral-soft-foreground: #ded9e5;
+    --review-again: color-mix(in srgb, #c97089 52%, #9974B8);
+    --review-again-foreground: #ffffff;
+    --review-hard: color-mix(in srgb, #c18a62 48%, #9974B8);
+    --review-hard-foreground: #ffffff;
+    --review-good: color-mix(in srgb, #6f92df 42%, #9974B8);
+    --review-good-foreground: #ffffff;
+    --review-due: color-mix(in srgb, #c18a62 58%, #9974B8);
+    --review-due-foreground: #ffffff;
+    --review-due-soft: color-mix(in srgb, #c18a62 22%, #1b1721);
+    --review-due-soft-foreground: #e7c9ad;
+    --border: color-mix(in srgb, #9974B8 22%, rgba(255, 255, 255, 0.1));
+    --input: color-mix(in srgb, #9974B8 18%, #2a2432);
+    --ring: #9974B8;
+    --chart-1: oklch(0.488 0.243 264.376);
+    --chart-2: oklch(0.696 0.17 162.48);
+    --chart-3: oklch(0.769 0.188 70.08);
+    --chart-4: oklch(0.627 0.265 303.9);
+    --chart-5: oklch(0.645 0.246 16.439);
+    --sidebar: color-mix(in srgb, #9974B8 7%, #17141a);
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: #9974B8;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #9974B833;
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: color-mix(in srgb, #9974B8 18%, rgba(255, 255, 255, 0.08));
+    --sidebar-ring: #9974B8;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.18), 0 10px 24px rgba(0, 0, 0, 0.12);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+    }
+  body::before {
+    content: "";
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--border);
+    z-index: 9999;
+    pointer-events: none;
+    }
+}
+
+/* Hide scrollbar utility */
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Speaking glow animation for message bubbles */
+@property --gradient-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes gradient-rotate {
+  to {
+    --gradient-angle: 360deg;
+  }
+}
+
+.animate-gradient-rotate {
+  animation: gradient-rotate 2.5s linear infinite;
+}
+
+@layer utilities {
+  .shadow-card-surface {
+    box-shadow: var(--shadow-card);
+  }
+}
