@@ -59,6 +59,8 @@ export function ShadowModeScreen({
   const [ttsReady, setTtsReady] = useState(false);
   const [showTranslations, setShowTranslations] = useState(false);
   const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
+  const [retryingTranslationKey, setRetryingTranslationKey] = useState<string | null>(null);
   const [isTranslatingAll, setIsTranslatingAll] = useState(false);
 
   const currentPairIndexRef = useRef(0);
@@ -66,6 +68,7 @@ export function ShadowModeScreen({
   const sessionStartedAtRef = useRef(Date.now());
   const sessionSavedRef = useRef(false);
   const isListeningRef = useRef(false);
+  const inFlightTranslationKeysRef = useRef<Set<string>>(new Set());
   const startVADRef = useRef<((options?: { requireWhisperLoaded?: boolean }) => Promise<void>) | null>(null);
   const pauseVADRef = useRef<() => void>(() => {});
   const resumeVADRef = useRef<() => void>(() => {});
@@ -94,8 +97,12 @@ export function ShadowModeScreen({
     (turnIndex: number) => `${script.id}:${locale}:${turnIndex}`,
     [locale, script.id]
   );
-  const assistantTranslation = translations[translationKey(currentPairIndex * 2)];
-  const userTranslation = translations[translationKey(currentPairIndex * 2 + 1)];
+  const assistantTranslationKey = translationKey(currentPairIndex * 2);
+  const userTranslationKey = translationKey(currentPairIndex * 2 + 1);
+  const assistantTranslation = translations[assistantTranslationKey];
+  const assistantTranslationError = translationErrors[assistantTranslationKey];
+  const userTranslation = translations[userTranslationKey];
+  const userTranslationError = translationErrors[userTranslationKey];
   const assistantLineLabel = currentPair?.assistant.speakerLabel?.trim() || t("shadow.otherSpeakerLine");
 
   const {
@@ -207,7 +214,14 @@ export function ShadowModeScreen({
 
     const missingTurns = script.turns
       .map((turn, index) => ({ turn, index }))
-      .filter(({ index }) => !translations[translationKey(index)]);
+      .filter(({ index }) => {
+        const key = translationKey(index);
+        return (
+          !translations[key] &&
+          !translationErrors[key] &&
+          !inFlightTranslationKeysRef.current.has(key)
+        );
+      });
 
     if (missingTurns.length === 0) {
       return;
@@ -215,6 +229,7 @@ export function ShadowModeScreen({
 
     let cancelled = false;
     setIsTranslatingAll(true);
+    missingTurns.forEach(({ index }) => inFlightTranslationKeysRef.current.add(translationKey(index)));
 
     void Promise.allSettled(
       missingTurns.map(async ({ turn, index }) => {
@@ -222,28 +237,66 @@ export function ShadowModeScreen({
         return { index, translated };
       })
     ).then((results) => {
+      missingTurns.forEach(({ index }) => inFlightTranslationKeysRef.current.delete(translationKey(index)));
       if (cancelled) {
         return;
       }
 
-      setTranslations((prev) => {
-        const next = { ...prev };
-        results.forEach((result, resultIndex) => {
-          const { index } = missingTurns[resultIndex];
-          next[translationKey(index)] =
-            result.status === "fulfilled"
-              ? result.value.translated
-              : t("message.failedToTranslate");
-        });
-        return next;
+      const nextTranslations: Record<string, string> = {};
+      const nextErrors: Record<string, string> = {};
+      results.forEach((result, resultIndex) => {
+        const { index } = missingTurns[resultIndex];
+        const key = translationKey(index);
+        if (result.status === "fulfilled") {
+          nextTranslations[key] = result.value.translated;
+        } else {
+          nextErrors[key] = t("message.failedToTranslate");
+        }
       });
+
+      if (Object.keys(nextTranslations).length > 0) {
+        setTranslations((prev) => ({ ...prev, ...nextTranslations }));
+      }
+      if (Object.keys(nextErrors).length > 0) {
+        setTranslationErrors((prev) => ({ ...prev, ...nextErrors }));
+      }
       setIsTranslatingAll(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [locale, script.turns, showTranslations, t, translationKey, translations]);
+  }, [locale, script.turns, showTranslations, t, translationErrors, translationKey, translations]);
+
+  const handleRetryTranslation = useCallback(
+    async (turnIndex: number) => {
+      const turn = script.turns[turnIndex];
+      if (!turn) return;
+      const key = translationKey(turnIndex);
+      if (inFlightTranslationKeysRef.current.has(key)) return;
+
+      inFlightTranslationKeysRef.current.add(key);
+      setRetryingTranslationKey(key);
+      setTranslationErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+
+      try {
+        const translated = await translateJapaneseText(turn.text, locale);
+        setTranslations((prev) => ({ ...prev, [key]: translated }));
+      } catch (err) {
+        console.error("Shadow translation retry failed:", err);
+        setTranslationErrors((prev) => ({ ...prev, [key]: t("message.failedToTranslate") }));
+      } finally {
+        inFlightTranslationKeysRef.current.delete(key);
+        setRetryingTranslationKey((current) => (current === key ? null : current));
+      }
+    },
+    [locale, script.turns, t, translationKey]
+  );
 
   const beginListening = useCallback(async () => {
     try {
@@ -638,6 +691,19 @@ export function ShadowModeScreen({
                 </p>
               </div>
             )}
+            {showTranslations && !assistantTranslation && assistantTranslationError && (
+              <div className="flex items-center justify-between gap-2 rounded-md bg-muted/25 px-3 py-2 text-xs text-destructive">
+                <span>{assistantTranslationError}</span>
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                  disabled={retryingTranslationKey === assistantTranslationKey}
+                  onClick={() => void handleRetryTranslation(currentPairIndex * 2)}
+                >
+                  {t("common.retry")}
+                </button>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -659,6 +725,19 @@ export function ShadowModeScreen({
                 <p>
                   {userTranslation}
                 </p>
+              </div>
+            )}
+            {showTranslations && !userTranslation && userTranslationError && (
+              <div className="flex items-center justify-between gap-2 rounded-md bg-muted/25 px-3 py-2 text-xs text-destructive">
+                <span>{userTranslationError}</span>
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                  disabled={retryingTranslationKey === userTranslationKey}
+                  onClick={() => void handleRetryTranslation(currentPairIndex * 2 + 1)}
+                >
+                  {t("common.retry")}
+                </button>
               </div>
             )}
             <div className="flex flex-wrap gap-2">

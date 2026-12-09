@@ -21,6 +21,7 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const { locale, t } = useI18n();
   const [translations, setTranslations] = useState<Partial<Record<AppLocale, string>>>({});
+  const [translationErrors, setTranslationErrors] = useState<Partial<Record<AppLocale, string>>>({});
   const [isTranslating, setIsTranslating] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -30,23 +31,30 @@ export function MessageBubble({
   const isAssistant = message.role === "assistant";
   const showGlow = isAssistant && (isPlaying || externalSpeaking);
   const translation = translations[locale];
+  const translationError = translationErrors[locale];
   const targetLanguage = t(locale === "es" ? "common.spanish" : "common.english");
   const isSenseiLike = layout === "sensei-like";
 
-  const handleTranslate = async () => {
-    if (translation) {
+  const handleTranslate = async (forceRetry = false) => {
+    if (!forceRetry && translation) {
       setShowTranslation(!showTranslation);
       return;
     }
 
     setIsTranslating(true);
+    setTranslationErrors((prev) => {
+      if (!prev[locale]) return prev;
+      const next = { ...prev };
+      delete next[locale];
+      return next;
+    });
     try {
       const result = await translateJapaneseText(message.content, locale);
       setTranslations((prev) => ({ ...prev, [locale]: result }));
       setShowTranslation(true);
     } catch (err) {
       console.error("Translation error:", err);
-      setTranslations((prev) => ({ ...prev, [locale]: t("message.failedToTranslate") }));
+      setTranslationErrors((prev) => ({ ...prev, [locale]: t("message.failedToTranslate") }));
       setShowTranslation(true);
     } finally {
       setIsTranslating(false);
@@ -117,6 +125,18 @@ export function MessageBubble({
                   <SimpleMarkdown content={translation} />
                 </div>
               )}
+              {showTranslation && !translation && translationError && !isTranslating && (
+                <div className="mt-2 flex items-center justify-between gap-2 border-t border-current/20 pt-2 text-xs text-destructive">
+                  <span>{translationError}</span>
+                  <button
+                    type="button"
+                    className="underline underline-offset-2 hover:opacity-80"
+                    onClick={() => void handleTranslate(true)}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </div>
+              )}
               <div className="flex items-center justify-end mt-2">
                 <div className="flex gap-1">
                   <button
@@ -136,7 +156,7 @@ export function MessageBubble({
                   <button
                     type="button"
                     className="hover:bg-foreground/5 inline-flex size-7 items-center justify-center rounded opacity-60 transition-opacity hover:opacity-100"
-                    onClick={handleTranslate}
+                    onClick={() => void handleTranslate()}
                     disabled={isTranslating}
                     title={
                       showTranslation && translation

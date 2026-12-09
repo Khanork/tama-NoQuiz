@@ -41,6 +41,7 @@ export function TranscriptBubbles({
   const { locale, t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [showTranslation, setShowTranslation] = useState<Record<string, boolean>>({});
   const [loadingTranslation, setLoadingTranslation] = useState<Record<string, boolean>>({});
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -62,10 +63,10 @@ export function TranscriptBubbles({
     return 1 - (fadeIndex / fadeSteps) * 0.7;
   };
 
-  const handleTranslate = async (message: Message) => {
+  const handleTranslate = async (message: Message, forceRetry = false) => {
     const id = `${message.id}:${locale}`;
 
-    if (showTranslation[id]) {
+    if (!forceRetry && showTranslation[id] && translations[id]) {
       setShowTranslation((prev) => ({ ...prev, [id]: false }));
       return;
     }
@@ -75,13 +76,19 @@ export function TranscriptBubbles({
     }
 
     setLoadingTranslation((prev) => ({ ...prev, [id]: true }));
+    setTranslationErrors((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     try {
       const translation = await translateJapaneseText(message.content, locale);
       setTranslations((prev) => ({ ...prev, [id]: translation }));
       setShowTranslation((prev) => ({ ...prev, [id]: true }));
     } catch (err) {
       console.error("Translation error:", err);
-      setTranslations((prev) => ({ ...prev, [id]: t("message.failedToTranslate") }));
+      setTranslationErrors((prev) => ({ ...prev, [id]: t("message.failedToTranslate") }));
       setShowTranslation((prev) => ({ ...prev, [id]: true }));
     } finally {
       setLoadingTranslation((prev) => ({ ...prev, [id]: false }));
@@ -143,6 +150,7 @@ export function TranscriptBubbles({
           const isShowingTranslation = showTranslation[id];
           const isLoadingTranslation = loadingTranslation[id];
           const translation = translations[id];
+          const translationError = translationErrors[id];
           const isPlaying = playingId === message.id;
           const isCopied = copiedId === message.id;
 
@@ -167,6 +175,19 @@ export function TranscriptBubbles({
                 {isShowingTranslation && translation && (
                   <div className="mt-2 pt-2 border-t border-current/15 text-xs text-current/75">
                     {renderMarkdown(translation)}
+                  </div>
+                )}
+
+                {isShowingTranslation && !translation && translationError && !isLoadingTranslation && (
+                  <div className="mt-2 pt-2 border-t border-current/15 flex items-center justify-between gap-2 text-xs text-destructive">
+                    <span>{translationError}</span>
+                    <button
+                      type="button"
+                      className="underline underline-offset-2 hover:opacity-80"
+                      onClick={() => void handleTranslate(message, true)}
+                    >
+                      {t("common.retry")}
+                    </button>
                   </div>
                 )}
 
