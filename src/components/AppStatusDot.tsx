@@ -81,16 +81,26 @@ function useStatusInfo() {
     window.addEventListener("tts-engine-changed", onEngineChanged);
     window.addEventListener("tama-config-changed", onConfigChanged);
 
+    let disposed = false;
     let unlistenVoicevox: (() => void) | undefined;
     listen("voicevox-status-changed", () => {
-      check();
-    }).then((fn) => {
-      unlistenVoicevox = fn;
-    }).catch(() => {
-      // Ignore event subscription failures so the rest of the shell keeps rendering.
-    });
+      if (!disposed) {
+        check();
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenVoicevox = fn;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription failures so the rest of the shell keeps rendering.
+      });
 
     return () => {
+      disposed = true;
       clearInterval(interval);
       window.removeEventListener("tts-engine-changed", onEngineChanged);
       window.removeEventListener("tama-config-changed", onConfigChanged);

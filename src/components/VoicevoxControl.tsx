@@ -73,9 +73,11 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
 
   // Listen for download progress events
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
 
     listen<DownloadState>("voicevox-download-progress", (event) => {
+      if (disposed) return;
       setDownloadProgress(event.payload);
       if (event.payload.status === "complete") {
         setActionInProgress(null);
@@ -86,9 +88,20 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
         setActionInProgress(null);
         setLoading(false);
       }
-    }).then((fn) => { unlisten = fn; });
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
 
-    return () => { unlisten?.(); };
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   const downloadVoicevox = async () => {
