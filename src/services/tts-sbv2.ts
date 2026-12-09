@@ -7,15 +7,31 @@
  *   GET /voice?text=...&model_id=X&speaker_id=Y&style=Z&language=JP → WAV
  */
 
-import type { TTSEngine, TTSSpeaker } from "./tts";
-import { getSBV2BaseUrl } from "./tts";
+import type { TTSEngine, TTSSpeaker, TTSynthesisOptions } from "./tts";
+
+const STORAGE_KEY_SBV2_URL = "tama_sbv2_url";
+const DEFAULT_SBV2_URL = "http://localhost:5001";
+
+/**
+ * Convert a speaking speed multiplier (e.g. 1.25 = faster, 0.8 = slower)
+ * into Style-Bert-VITS2's inverse `length` scale (smaller = faster, larger = slower).
+ */
+export function speechRateToSbv2Length(speechRate?: number): number | undefined {
+  if (speechRate === undefined || !Number.isFinite(speechRate) || speechRate <= 0) {
+    return undefined;
+  }
+  const clampedRate = Math.min(2.0, Math.max(0.5, speechRate));
+  return Math.round((1 / clampedRate) * 100) / 100;
+}
 
 /**
  * Build a direct URL to the local SBV2 server.
  * In Tauri, the webview can access localhost directly (no CORS restrictions).
  */
 function directUrl(path: string): string {
-  const base = getSBV2BaseUrl().replace(/\/+$/, "");
+  const stored =
+    typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY_SBV2_URL) : null;
+  const base = (stored || DEFAULT_SBV2_URL).replace(/\/+$/, "");
   return `${base}${path}`;
 }
 
@@ -91,7 +107,11 @@ export const sbv2Engine: TTSEngine = {
     return speakers;
   },
 
-  async synthesize(text: string, voiceId?: string): Promise<ArrayBuffer> {
+  async synthesize(
+    text: string,
+    voiceId?: string,
+    options?: TTSynthesisOptions
+  ): Promise<ArrayBuffer> {
     let modelId = 0;
     let speakerName = "";
     let styleName = "Neutral";
@@ -112,6 +132,11 @@ export const sbv2Engine: TTSEngine = {
 
     if (speakerName) {
       params.set("speaker_name", speakerName);
+    }
+
+    const length = speechRateToSbv2Length(options?.speechRate);
+    if (length !== undefined) {
+      params.set("length", length.toFixed(2));
     }
 
     const r = await fetch(directUrl(`/voice?${params.toString()}`), { method: "GET" });

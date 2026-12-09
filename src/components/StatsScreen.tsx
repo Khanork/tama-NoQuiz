@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getStudyActivityCountsByDate } from "@/services/activity-calendar";
 import { getVocabulary } from "@/services/storage";
+import { parseLocalDateString } from "@/services/local-date";
 import { useI18n } from "@/i18n";
 import { formatMonthYear, getWeekdayLabels } from "@/services/locale-format";
 import hanamaruStamp from "@/assets/hanamaru.svg";
@@ -15,15 +16,7 @@ function isSameMonth(date: Date, year: number, month: number): boolean {
 }
 
 function parseSourceSessionDate(item: VocabItem): Date | null {
-  const raw = item.source_session?.trim();
-  if (!raw) return null;
-
-  const direct = new Date(raw);
-  if (!Number.isNaN(direct.getTime())) return direct;
-
-  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return parseLocalDateString(item.source_session);
 }
 
 export function StatsScreen() {
@@ -140,8 +133,8 @@ export function StatsScreen() {
           </CardHeader>
           <CardContent className="pb-4">
             <div className="mt-3 grid grid-cols-7 gap-1.5">
-              {getWeekdayLabels(locale).map((d) => (
-                <div key={d} className="text-[10px] text-center text-muted-foreground/70">
+              {getWeekdayLabels(locale).map((d, idx) => (
+                <div key={`${locale}-weekday-${idx}`} className="text-[10px] text-center text-muted-foreground/70">
                   {d}
                 </div>
               ))}

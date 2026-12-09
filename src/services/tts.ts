@@ -196,6 +196,7 @@ registerEngine(sbv2Engine);
 
 // Migrate legacy VOICEVOX speaker ID to new storage key
 (function migrateLegacyVoiceId() {
+  if (typeof localStorage === "undefined") return;
   const LEGACY_KEY = "tama_voicevox_speaker_id";
   const legacy = localStorage.getItem(LEGACY_KEY);
   if (legacy && !localStorage.getItem(STORAGE_KEY_VOICE)) {

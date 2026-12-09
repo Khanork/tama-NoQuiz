@@ -31,6 +31,14 @@ app.add_middleware(
 models: dict[int, dict] = {}
 
 
+def select_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 def load_models(model_root: Path):
     model_id = 0
     for model_dir in sorted(model_root.iterdir()):
@@ -45,9 +53,7 @@ def load_models(model_root: Path):
             continue
         model_file = safetensors[-1]
 
-        device = "cpu"
-        if torch.backends.mps.is_available():
-            device = "mps"
+        device = select_device()
 
         print(f"Loading model: {model_dir.name} ({model_file.name}) on {device}")
         torch.set_default_dtype(torch.float32)
@@ -112,18 +118,29 @@ async def models_info():
 
 
 @app.get("/voice")
-async def voice(
+def voice(
     text: str = Query(...),
     model_id: int = Query(0),
     speaker_name: str = Query(""),
+    speaker_id: int | None = Query(None),
     style: str = Query("Neutral"),
     language: str = Query("JP"),
+    length: float = Query(1.0, ge=0.25, le=4.0),
 ):
     if model_id not in models:
         return Response(content="Model not found", status_code=404)
 
     m = models[model_id]
     tts: TTSModel = m["tts"]
+    spk2id: dict[str, int] = m["spk2id"]
+
+    resolved_speaker_id = 0
+    if speaker_name and speaker_name in spk2id:
+        resolved_speaker_id = spk2id[speaker_name]
+    elif speaker_id is not None:
+        resolved_speaker_id = speaker_id
+    elif spk2id:
+        resolved_speaker_id = next(iter(spk2id.values()))
 
     lang = Languages.JP
     if language.upper() == "EN":
@@ -135,7 +152,9 @@ async def voice(
         sr, audio = tts.infer(
             text=text,
             language=lang,
+            speaker_id=resolved_speaker_id,
             style=style,
+            length=length,
         )
 
     # Convert to WAV
