@@ -26,7 +26,6 @@ import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
 import type { Message, OngoingChat, SenseiViewContext, UserProfile } from "@/types";
-import { v4 as uuidv4 } from "uuid";
 import { ArrowUp, Loader2, ClipboardCheck, LogOut, Mic, Keyboard } from "lucide-react";
 import { OngoingFeedbackDialog } from "@/components/ongoing/OngoingFeedbackDialog";
 
@@ -126,7 +125,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       setIsLoading(true);
 
       const userMessage: Message = {
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         role: "user",
         content: text.trim(),
         timestamp: new Date().toISOString(),
@@ -150,7 +149,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
         if (sessionEndedRef.current) return;
 
         const assistantMessage: Message = {
-          id: uuidv4(),
+          id: crypto.randomUUID(),
           role: "assistant",
           content: response,
           timestamp: new Date().toISOString(),

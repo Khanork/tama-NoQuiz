@@ -35,7 +35,6 @@ import { getVoiceInputMode } from "@/services/voice-input";
 import { buildScenarioPrompt, generateShadowScript, sendMessage, sendMessageWithTools } from "@/services/claude";
 import { getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
 import type { Message, Scenario, ScenarioRunMode, SenseiViewContext, ShadowScript, UserProfile } from "@/types";
-import { v4 as uuidv4 } from "uuid";
 import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw } from "lucide-react";
 
 type InputMode = "voice" | "text";
@@ -212,7 +211,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
       setIsLoading(true);
 
       const userMessage: Message = {
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         role: "user",
         content: text.trim(),
         timestamp: new Date().toISOString(),
@@ -239,7 +238,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         if (sessionEndedRef.current) return undefined;
 
         const assistantMessage: Message = {
-          id: uuidv4(),
+          id: crypto.randomUUID(),
           role: "assistant",
           content: response,
           timestamp: new Date().toISOString(),
@@ -423,7 +422,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         if (sessionEndedRef.current) return;
 
         const assistantMessage: Message = {
-          id: uuidv4(),
+          id: crypto.randomUUID(),
           role: "assistant",
           content: response,
           timestamp: new Date().toISOString(),

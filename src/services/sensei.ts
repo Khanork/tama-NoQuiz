@@ -1,4 +1,3 @@
-import { v4 as uuidv4 } from "uuid";
 import { getAppLocale } from "@/services/app-config";
 import { emitDataChanged } from "@/services/app-events";
 import { formatLocalDate } from "@/services/local-date";
@@ -826,7 +825,7 @@ export function setActiveSenseiThreadId(id: string | null): void {
 export async function createSenseiThread(): Promise<SenseiThread> {
   const now = new Date().toISOString();
   const created: SenseiThread = {
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     messages: [],
     summary: "",
     createdAt: now,
@@ -916,7 +915,7 @@ export async function sendSenseiUserMessage(
   thread = await maybeCompactSenseiThread(thread, locale);
 
   const userMessage: Message = {
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     role: "user",
     content: trimmed,
     timestamp: new Date().toISOString(),
@@ -958,7 +957,7 @@ export async function sendSenseiUserMessage(
   if (quizRequested) {
     const quiz = await generateSenseiQuiz(trimmed, { locale, view }, pendingThread, accountSummary);
     const assistantMessage: Message = {
-      id: uuidv4(),
+      id: crypto.randomUUID(),
       role: "assistant",
       content: quiz.introMessage?.trim() || getQuizReadyMessage(locale),
       timestamp: new Date().toISOString(),
@@ -997,7 +996,7 @@ export async function sendSenseiUserMessage(
       })
     : await sendMessage(modelMessages, systemPrompt);
   const assistantMessage: Message = {
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     role: "assistant",
     content: response,
     timestamp: new Date().toISOString(),
