@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useI18n } from "@/i18n";
+import { isImeComposing } from "@/lib/ime";
 import { SimpleMarkdown } from "@/lib/simple-markdown";
 import {
   createSenseiThread,
@@ -327,6 +328,11 @@ function SenseiConversation({
             name="senseiInput"
             placeholder={t("sensei.placeholder")}
             disabled={isLoading}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && isImeComposing(event)) {
+                event.preventDefault();
+              }
+            }}
             className={cn(
               "h-12 rounded-2xl border-border/80 bg-background/95 pr-14 shadow-lg backdrop-blur supports-[backdrop-filter]:bg-background/85",
               mode === "sidebar" && "bg-card/95 supports-[backdrop-filter]:bg-card/85"

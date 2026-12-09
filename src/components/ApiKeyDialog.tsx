@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { shouldSubmitOnEnter } from "@/lib/ime";
 import { getAppLocale } from "@/services/app-config";
 import {
   setApiKey,
@@ -344,7 +345,7 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
                 setError(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleSubmit();
+                if (shouldSubmitOnEnter(e)) handleSubmit();
               }}
             />
             <p className="text-xs text-muted-foreground">

@@ -12,6 +12,7 @@ import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { MessageBubble } from "@/components/conversation/MessageBubble";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { BrailleLoader } from "@/components/ui/braille-loader";
+import { shouldSubmitOnEnter } from "@/lib/ime";
 import { localizeScenario } from "@/data/scenarios";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { usePushToTalkHotkey } from "@/hooks/usePushToTalkHotkey";
@@ -971,7 +972,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
                 value={draftMessage}
                 onChange={(event) => setDraftMessage(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (shouldSubmitOnEnter(event)) {
                     event.preventDefault();
                     const value = draftMessage.trim();
                     if (value && !isLoading) {

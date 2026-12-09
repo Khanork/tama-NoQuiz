@@ -11,6 +11,7 @@ import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { usePushToTalkHotkey } from "@/hooks/usePushToTalkHotkey";
 import { useI18n } from "@/i18n";
+import { shouldSubmitOnEnter } from "@/lib/ime";
 import { buildOngoingChatSenseiViewContext } from "@/services/sensei-context";
 import {
   sendMessage,
@@ -506,7 +507,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
             value={draftMessage}
             onChange={(event) => setDraftMessage(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (shouldSubmitOnEnter(event)) {
                 event.preventDefault();
                 const value = draftMessage.trim();
                 if (value && !isLoading) {
