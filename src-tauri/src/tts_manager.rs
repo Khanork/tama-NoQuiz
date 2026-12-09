@@ -1,5 +1,5 @@
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -7,20 +7,115 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
 const VOICEVOX_PORT: u16 = 50021;
 const VOICEVOX_VERSION: &str = "0.25.1";
 
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+enum ManagedProcess {
+    /// Directly spawned child process whose lifetime we own.
+    Child(Child),
+    /// Detached process (e.g. macOS `.app` launched via `open -a`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    DetachedPid(u32),
+}
+
+impl ManagedProcess {
+    /// Returns the PID if the process is still running, reaping exited children.
+    fn alive_pid(&mut self) -> Option<u32> {
+        match self {
+            ManagedProcess::Child(child) => match child.try_wait() {
+                Ok(None) => Some(child.id()),
+                Ok(Some(_)) => None,
+                Err(_) => None,
+            },
+            ManagedProcess::DetachedPid(pid) => {
+                if is_pid_alive(*pid) {
+                    Some(*pid)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Gracefully stop (when supported) and reap the managed process.
+    fn stop(self) -> Result<(), String> {
+        match self {
+            ManagedProcess::Child(mut child) => stop_child(&mut child),
+            ManagedProcess::DetachedPid(pid) => kill_pid(pid),
+        }
+    }
+}
+
+fn stop_child(child: &mut Child) -> Result<(), String> {
+    // If already exited, try_wait reaps it so no zombie remains.
+    if let Ok(Some(_)) = child.try_wait() {
+        return Ok(());
+    }
+
+    // On Unix, try graceful SIGTERM while the child handle is still unreaped
+    // (guarantees the PID has not been reused by another process).
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Ok(Some(_)) = child.try_wait() {
+                return Ok(());
+            }
+        }
+    }
+
+    // Force terminate using the owned Child handle and always reap with wait().
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(())
+}
+
+fn reap_if_exited(slot: &Mutex<Option<ManagedProcess>>) -> Option<u32> {
+    let mut guard = slot.lock().ok()?;
+    let pid = match guard.as_mut() {
+        Some(proc) => proc.alive_pid(),
+        None => return None,
+    };
+    if pid.is_none() {
+        *guard = None;
+    }
+    pid
+}
+
+fn replace_managed_process(slot: &Mutex<Option<ManagedProcess>>, next: Option<ManagedProcess>) {
+    let previous = match slot.lock() {
+        Ok(mut guard) => std::mem::replace(&mut *guard, next),
+        Err(_) => return,
+    };
+    if let Some(prev) = previous {
+        let _ = prev.stop();
+    }
+}
+
 pub struct TTSProcessState {
-    voicevox_pid: Mutex<Option<u32>>,
-    sbv2_pid: Mutex<Option<u32>>,
+    voicevox_process: Mutex<Option<ManagedProcess>>,
+    sbv2_process: Mutex<Option<ManagedProcess>>,
     voicevox_downloading: AtomicBool,
 }
 
 impl TTSProcessState {
     pub fn new() -> Self {
         Self {
-            voicevox_pid: Mutex::new(None),
-            sbv2_pid: Mutex::new(None),
+            voicevox_process: Mutex::new(None),
+            sbv2_process: Mutex::new(None),
             voicevox_downloading: AtomicBool::new(false),
         }
     }
@@ -61,64 +156,92 @@ pub struct SBV2Status {
     port: u16,
 }
 
-/// Kill any TTS processes we launched. Called on app exit.
+/// Kill and reap any TTS processes we launched. Called on app exit.
 pub fn shutdown(state: &TTSProcessState) {
-    if let Ok(mut pid_lock) = state.voicevox_pid.lock() {
-        if let Some(pid) = pid_lock.take() {
-            log::info!("Shutting down managed VOICEVOX (pid {})", pid);
-            let _ = kill_pid(pid);
+    if let Ok(mut guard) = state.voicevox_process.lock() {
+        if let Some(mut process) = guard.take() {
+            let pid = process.alive_pid();
+            log::info!("Shutting down managed VOICEVOX (pid {:?})", pid);
+            let _ = process.stop();
         }
     }
-    if let Ok(mut pid_lock) = state.sbv2_pid.lock() {
-        if let Some(pid) = pid_lock.take() {
-            log::info!("Shutting down managed SBV2 (pid {})", pid);
-            let _ = kill_pid(pid);
+    if let Ok(mut guard) = state.sbv2_process.lock() {
+        if let Some(mut process) = guard.take() {
+            let pid = process.alive_pid();
+            log::info!("Shutting down managed SBV2 (pid {:?})", pid);
+            let _ = process.stop();
         }
     }
 }
 
 // ── Platform helpers ────────────────────────────────────────────────
 
+fn platform_key_for(os: &str, arch: &str) -> String {
+    let os_label = match os {
+        "macos" => "darwin",
+        "linux" => "linux",
+        "windows" => "windows",
+        _ => "unknown",
+    };
+    let arch_label = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => "unknown",
+    };
+    format!("{os_label}-{arch_label}")
+}
+
 fn get_platform_key() -> String {
-    let os = if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else {
-        "unknown"
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else if cfg!(target_arch = "x86_64") {
-        "x64"
-    } else {
-        "unknown"
-    };
-    format!("{os}-{arch}")
+    platform_key_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn engine_dir_name_for(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", "x86_64") => "macos-x64",
+        ("linux", "x86_64") => "linux-cpu-x64",
+        ("linux", "aarch64") => "linux-cpu-arm64",
+        // VOICEVOX Engine publishes `windows-cpu` (x64, also runnable under Win11 ARM64 emulation).
+        ("windows", "x86_64") | ("windows", "aarch64") => "windows-cpu",
+        _ => "unknown",
+    }
 }
 
 fn get_engine_dir_name() -> &'static str {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    return "macos-arm64";
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    return "macos-x64";
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    return "linux-cpu-x64";
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    return "linux-cpu-arm64";
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-    )))]
-    return "unknown";
+    engine_dir_name_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+fn voicevox_executable_name_for(os: &str) -> &'static str {
+    if os == "windows" {
+        "run.exe"
+    } else {
+        "run"
+    }
+}
+
+fn configure_background_command(cmd: &mut Command) -> &mut Command {
+    cmd.stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn home_dir(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(path) = app.path().home_dir() {
+        return Some(path);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
 }
 
 /// Walk up from the executable to find the project root (contains package.json).
@@ -144,65 +267,202 @@ fn voicevox_engine_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 // ── VOICEVOX path discovery ─────────────────────────────────────────
 
-fn find_voicevox_path(app: &AppHandle) -> Option<PathBuf> {
-    let engine_dir = get_engine_dir_name();
-    let home = home_dir();
-
+fn candidate_voicevox_paths(
+    os: &str,
+    engine_dir: &str,
+    app_engine_data_dir: Option<&Path>,
+    project_root: Option<&Path>,
+    home: Option<&Path>,
+    local_app_data: Option<&Path>,
+    program_files: Option<&Path>,
+) -> Vec<PathBuf> {
+    let exe_name = voicevox_executable_name_for(os);
     let mut paths: Vec<PathBuf> = Vec::new();
 
     // App data directory (downloaded by Tauri app)
-    if let Ok(data) = voicevox_engine_data_dir(app) {
-        paths.push(data.join(engine_dir).join("run"));
+    if let Some(data) = app_engine_data_dir {
+        paths.push(data.join(engine_dir).join(exe_name));
+        paths.push(data.join(exe_name));
     }
 
-    // Project-local engine directory (legacy / dev mode)
-    if let Some(root) = find_project_root() {
-        paths.push(root.join("voicevox-engine").join(engine_dir).join("run"));
+    // Project-local engine directory (dev mode)
+    if let Some(root) = project_root {
+        paths.push(root.join("voicevox-engine").join(engine_dir).join(exe_name));
     }
 
-    // Well-known project directory (for when running from a bundled .app
-    // and find_project_root can't locate the project)
-    let well_known_project = home
-        .join("Documents/GitHub/tama-desktop/voicevox-engine")
-        .join(engine_dir)
-        .join("run");
-    paths.push(well_known_project);
-
-    // macOS common paths
-    #[cfg(target_os = "macos")]
-    {
-        paths.push(PathBuf::from(
-            "/Applications/VOICEVOX.app/Contents/MacOS/run",
-        ));
-        paths.push(home.join("Applications/VOICEVOX.app/Contents/MacOS/run"));
-    }
-
-    // Linux common paths
-    #[cfg(target_os = "linux")]
-    {
-        paths.push(PathBuf::from("/usr/share/voicevox/run"));
-        paths.push(home.join(".local/share/voicevox/run"));
-    }
-
-    // Also check for .app bundles on macOS
-    #[cfg(target_os = "macos")]
-    {
-        let app_paths = [
-            PathBuf::from("/Applications/VOICEVOX.app"),
-            home.join("Applications/VOICEVOX.app"),
-        ];
-        for p in &app_paths {
-            if p.exists() {
-                return Some(p.clone());
+    match os {
+        "macos" => {
+            paths.push(PathBuf::from(
+                "/Applications/VOICEVOX.app/Contents/MacOS/run",
+            ));
+            if let Some(h) = home {
+                paths.push(h.join("Applications/VOICEVOX.app/Contents/MacOS/run"));
+            }
+            paths.push(PathBuf::from("/Applications/VOICEVOX.app"));
+            if let Some(h) = home {
+                paths.push(h.join("Applications/VOICEVOX.app"));
             }
         }
+        "linux" => {
+            paths.push(PathBuf::from("/usr/share/voicevox/run"));
+            paths.push(PathBuf::from("/opt/voicevox/run"));
+            if let Some(h) = home {
+                paths.push(h.join(".local/share/voicevox/run"));
+            }
+        }
+        "windows" => {
+            if let Some(local) = local_app_data {
+                paths.push(
+                    local
+                        .join("Programs")
+                        .join("VOICEVOX")
+                        .join("vv-engine")
+                        .join(exe_name),
+                );
+                paths.push(local.join("VOICEVOX").join("vv-engine").join(exe_name));
+            } else if let Some(h) = home {
+                paths.push(
+                    h.join("AppData")
+                        .join("Local")
+                        .join("Programs")
+                        .join("VOICEVOX")
+                        .join("vv-engine")
+                        .join(exe_name),
+                );
+            }
+            if let Some(pf) = program_files {
+                paths.push(pf.join("VOICEVOX").join("vv-engine").join(exe_name));
+            }
+        }
+        _ => {}
     }
 
-    let found = paths.iter().find(|p| p.exists()).cloned();
+    paths
+}
+
+fn find_voicevox_path(app: &AppHandle) -> Option<PathBuf> {
+    let engine_dir = get_engine_dir_name();
+    let data_dir = voicevox_engine_data_dir(app).ok();
+    let project_root = find_project_root();
+    let home = home_dir(app);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let program_files = std::env::var_os("PROGRAMFILES").map(PathBuf::from);
+
+    let paths = candidate_voicevox_paths(
+        std::env::consts::OS,
+        engine_dir,
+        data_dir.as_deref(),
+        project_root.as_deref(),
+        home.as_deref(),
+        local_app_data.as_deref(),
+        program_files.as_deref(),
+    );
+
+    let found = paths.into_iter().find(|p| p.exists());
     if let Some(ref p) = found {
         log::info!("Found VOICEVOX engine at: {}", p.display());
     }
     found
+}
+
+fn is_macos_app_bundle(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && (path.extension().is_some_and(|e| e == "app") || path.to_string_lossy().contains(".app"))
+}
+
+fn spawn_voicevox_process(voicevox_path: &Path) -> Result<(Child, bool), String> {
+    if is_macos_app_bundle(voicevox_path) {
+        let mut cmd = Command::new("open");
+        cmd.args([
+            "-a",
+            &voicevox_path.to_string_lossy(),
+            "--args",
+            "--no-window",
+        ]);
+        configure_background_command(&mut cmd);
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch VOICEVOX: {e}"))?;
+        return Ok((child, true));
+    }
+
+    let engine_dir = voicevox_path
+        .parent()
+        .ok_or("Invalid engine path")?
+        .to_path_buf();
+
+    let mut cmd = Command::new(voicevox_path);
+    cmd.args(["--host", "127.0.0.1"]).current_dir(&engine_dir);
+
+    #[cfg(target_os = "macos")]
+    {
+        cmd.env("DYLD_LIBRARY_PATH", &engine_dir);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ld_path = match std::env::var("LD_LIBRARY_PATH") {
+            Ok(existing) if !existing.is_empty() => {
+                format!("{}:{}", engine_dir.display(), existing)
+            }
+            _ => engine_dir.display().to_string(),
+        };
+        cmd.env("LD_LIBRARY_PATH", ld_path);
+    }
+
+    configure_background_command(&mut cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch VOICEVOX: {e}"))?;
+    Ok((child, false))
+}
+
+async fn wait_for_voicevox_ready(
+    app: &AppHandle,
+    state: &TTSProcessState,
+    launched_via_open: bool,
+) -> Result<(), String> {
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        if is_voicevox_running().await {
+            if launched_via_open {
+                if let Some(pid) = find_listening_pid_on_port(VOICEVOX_PORT)
+                    .or_else(|| find_pid_on_port(VOICEVOX_PORT))
+                {
+                    replace_managed_process(
+                        &state.voicevox_process,
+                        Some(ManagedProcess::DetachedPid(pid)),
+                    );
+                }
+            }
+            let _ = app.emit("voicevox-status-changed", true);
+            return Ok(());
+        }
+
+        // Fail fast if a directly managed Child exited unexpectedly.
+        if !launched_via_open {
+            let exited_status = {
+                let mut guard = state.voicevox_process.lock().map_err(|e| e.to_string())?;
+                match guard.as_mut() {
+                    Some(ManagedProcess::Child(child)) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            *guard = None;
+                            Some(status)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            if let Some(status) = exited_status {
+                return Err(format!(
+                    "VOICEVOX process exited unexpectedly during startup ({status})"
+                ));
+            }
+        }
+    }
+
+    Err("VOICEVOX launched but did not respond within 30 seconds".to_string())
 }
 
 // ── Auto-start on app launch ─────────────────────────────────────────
@@ -226,49 +486,23 @@ pub async fn auto_start_voicevox(app: &AppHandle) {
         voicevox_path.display()
     );
 
-    let child = if voicevox_path.extension().is_some_and(|e| e == "app")
-        || voicevox_path.to_string_lossy().contains(".app")
-    {
-        Command::new("open")
-            .args([
-                "-a",
-                &voicevox_path.to_string_lossy(),
-                "--args",
-                "--no-window",
-            ])
-            .spawn()
-    } else {
-        let engine_dir = match voicevox_path.parent() {
-            Some(d) => d.to_path_buf(),
-            None => return,
-        };
-        Command::new(&voicevox_path)
-            .args(["--host", "127.0.0.1"])
-            .current_dir(&engine_dir)
-            .env("DYLD_LIBRARY_PATH", &engine_dir)
-            .spawn()
-    };
-
-    match child {
-        Ok(child) => {
-            let launcher_pid = child.id();
+    match spawn_voicevox_process(&voicevox_path) {
+        Ok((mut child, launched_via_open)) => {
             let state = app.state::<TTSProcessState>();
-            if let Ok(mut pid_lock) = state.voicevox_pid.lock() {
-                *pid_lock = Some(launcher_pid);
+            if launched_via_open {
+                let _ = child.wait();
+                replace_managed_process(&state.voicevox_process, None);
+            } else {
+                replace_managed_process(
+                    &state.voicevox_process,
+                    Some(ManagedProcess::Child(child)),
+                );
             }
 
-            for _ in 0..60 {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if is_voicevox_running().await {
-                    if let Ok(mut pid_lock) = state.voicevox_pid.lock() {
-                        *pid_lock = find_pid_on_port(VOICEVOX_PORT).or(Some(launcher_pid));
-                    }
-                    eprintln!("[tama] VOICEVOX auto-started successfully");
-                    let _ = app.emit("voicevox-status-changed", true);
-                    return;
-                }
+            match wait_for_voicevox_ready(app, &state, launched_via_open).await {
+                Ok(()) => eprintln!("[tama] VOICEVOX auto-started successfully"),
+                Err(e) => eprintln!("[tama] {e}"),
             }
-            eprintln!("[tama] VOICEVOX launched but did not respond in 30s");
         }
         Err(e) => {
             eprintln!("[tama] Failed to auto-start VOICEVOX: {e}");
@@ -284,7 +518,7 @@ async fn is_voicevox_running() -> bool {
         .build()
         .unwrap_or_default();
     client
-        .get(format!("http://localhost:{VOICEVOX_PORT}/version"))
+        .get(format!("http://127.0.0.1:{VOICEVOX_PORT}/version"))
         .send()
         .await
         .map(|r| r.status().is_success())
@@ -297,7 +531,7 @@ async fn is_sbv2_running(port: u16) -> bool {
         .build()
         .unwrap_or_default();
     match client
-        .get(format!("http://localhost:{port}/models/info"))
+        .get(format!("http://127.0.0.1:{port}/models/info"))
         .send()
         .await
     {
@@ -312,76 +546,288 @@ async fn is_sbv2_running(port: u16) -> bool {
     }
 }
 
-fn find_pid_on_port(port: u16) -> Option<u32> {
-    let output = Command::new("lsof")
-        .args(["-ti", &format!(":{port}")])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.trim().lines().next()?.parse().ok()
-}
-
-fn find_listening_pid_on_port(port: u16) -> Option<u32> {
-    let output = Command::new("lsof")
-        .args(["-ti", &format!(":{port}"), "-sTCP:LISTEN"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.trim().lines().next()?.parse().ok()
-}
-
-fn kill_pid(pid: u32) -> Result<(), String> {
-    let _ = Command::new("kill")
-        .arg(pid.to_string())
-        .status()
-        .map_err(|e| format!("Failed to send SIGTERM: {e}"))?;
-
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(500));
-        let check = Command::new("kill").args(["-0", &pid.to_string()]).status();
-        if check.is_err() || !check.unwrap().success() {
-            return Ok(());
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_windows_netstat_pid(output: &str, port: u16, listening_only: bool) -> Option<u32> {
+    let port_str = port.to_string();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 || !parts[0].eq_ignore_ascii_case("TCP") {
+            continue;
         }
-    }
-
-    // Force kill
-    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-    Ok(())
-}
-
-fn find_7z() -> Option<String> {
-    if let Ok(output) = Command::new("which").arg("7z").output() {
-        if output.status.success() {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Some(path);
+        let local_addr = parts[1];
+        let Some((_, addr_port)) = local_addr.rsplit_once(':') else {
+            continue;
+        };
+        if addr_port != port_str {
+            continue;
+        }
+        if listening_only && !parts.iter().any(|p| p.eq_ignore_ascii_case("LISTENING")) {
+            continue;
+        }
+        if let Some(pid) = parts.last().and_then(|p| p.parse::<u32>().ok()) {
+            if pid > 0 {
+                return Some(pid);
             }
         }
     }
-    let homebrew_paths = ["/opt/homebrew/bin/7z", "/usr/local/bin/7z"];
-    for p in &homebrew_paths {
-        if std::path::Path::new(p).exists() {
-            return Some(p.to_string());
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_ss_pid(output: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        if !parts[3].ends_with(&suffix) {
+            continue;
+        }
+        if let Some(pos) = line.find("pid=") {
+            let digits: String = line[pos + 4..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(pid) = digits.parse::<u32>() {
+                return Some(pid);
+            }
         }
     }
     None
+}
+
+fn find_pid_on_port(port: u16) -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("netstat");
+        cmd.args(["-ano", "-p", "tcp"]);
+        configure_background_command(&mut cmd);
+        let output = cmd.output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        return parse_windows_netstat_pid(&text, port, false);
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(output) = Command::new("lsof")
+            .args(["-ti", &format!(":{port}")])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(pid) = text.trim().lines().next().and_then(|l| l.parse().ok()) {
+                return Some(pid);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(output) = Command::new("ss").args(["-ltnp"]).output() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                return parse_linux_ss_pid(&text, port);
+            }
+        }
+        None
+    }
+}
+
+fn find_listening_pid_on_port(port: u16) -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("netstat");
+        cmd.args(["-ano", "-p", "tcp"]);
+        configure_background_command(&mut cmd);
+        let output = cmd.output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        return parse_windows_netstat_pid(&text, port, true);
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(output) = Command::new("lsof")
+            .args(["-ti", &format!(":{port}"), "-sTCP:LISTEN"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(pid) = text.trim().lines().next().and_then(|l| l.parse().ok()) {
+                return Some(pid);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(output) = Command::new("ss").args(["-ltnp"]).output() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                return parse_linux_ss_pid(&text, port);
+            }
+        }
+        None
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
+        configure_background_command(&mut cmd);
+        cmd.output()
+            .map(|o| {
+                let out = String::from_utf8_lossy(&o.stdout);
+                out.contains(&pid.to_string())
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn kill_pid(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg(pid.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("Failed to send SIGTERM: {e}"))?;
+
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if !is_pid_alive(pid) {
+                return Ok(());
+            }
+        }
+
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        configure_background_command(&mut cmd);
+        let _ = cmd
+            .status()
+            .map_err(|e| format!("Failed to terminate PID {pid}: {e}"))?;
+        Ok(())
+    }
+}
+
+fn find_7z() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("where");
+        cmd.arg("7z");
+        configure_background_command(&mut cmd);
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !path.is_empty() {
+                    return Some(path);
+                }
+            }
+        }
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\7-Zip\7z.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\7-Zip\7z.exe"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("7-Zip")
+                    .join("7z.exe"),
+            );
+        }
+        for p in candidates {
+            if p.exists() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for bin in ["7z", "7zz", "7za"] {
+            if let Ok(output) = Command::new("which").arg(bin).output() {
+                if output.status.success() {
+                    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !path.is_empty() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        let common_paths = [
+            "/opt/homebrew/bin/7z",
+            "/opt/homebrew/bin/7zz",
+            "/usr/local/bin/7z",
+            "/usr/bin/7z",
+            "/usr/bin/7za",
+        ];
+        for p in &common_paths {
+            if Path::new(p).exists() {
+                return Some(p.to_string());
+            }
+        }
+        None
+    }
 }
 
 // ── SBV2 path helpers ───────────────────────────────────────────────
 
 fn find_python() -> Option<String> {
     if let Some(root) = find_project_root() {
-        let venv_py = root.join(".venv").join("bin").join("python3");
-        if venv_py.exists() {
-            return Some(venv_py.to_string_lossy().to_string());
+        #[cfg(target_os = "windows")]
+        let venv_candidates = [root.join(".venv").join("Scripts").join("python.exe")];
+        #[cfg(not(target_os = "windows"))]
+        let venv_candidates = [
+            root.join(".venv").join("bin").join("python3"),
+            root.join(".venv").join("bin").join("python"),
+        ];
+
+        for venv_py in venv_candidates {
+            if venv_py.exists() {
+                return Some(venv_py.to_string_lossy().to_string());
+            }
         }
     }
 
-    for cmd in &["python3", "python"] {
-        if let Ok(output) = Command::new(cmd).arg("--version").output() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if output.status.success() && text.contains("Python 3") {
-                return Some(cmd.to_string());
+    #[cfg(target_os = "windows")]
+    let candidates = ["python", "python3"];
+    #[cfg(not(target_os = "windows"))]
+    let candidates = ["python3", "python"];
+
+    for cmd_name in candidates {
+        let mut cmd = Command::new(cmd_name);
+        cmd.arg("--version");
+        configure_background_command(&mut cmd);
+        if let Ok(output) = cmd.output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.success()
+                && (stdout.contains("Python 3") || stderr.contains("Python 3"))
+            {
+                return Some(cmd_name.to_string());
             }
         }
     }
@@ -389,11 +835,10 @@ fn find_python() -> Option<String> {
 }
 
 fn check_sbv2_installed(python: &str) -> bool {
-    Command::new(python)
-        .args(["-c", "import style_bert_vits2"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", "import style_bert_vits2"]);
+    configure_background_command(&mut cmd);
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 fn sbv2_has_models() -> bool {
@@ -425,12 +870,9 @@ pub async fn voicevox_status(
 ) -> Result<VoicevoxStatus, String> {
     let running = is_voicevox_running().await;
     let path = find_voicevox_path(&app);
-    let pid = find_pid_on_port(VOICEVOX_PORT);
-    let managed = state
-        .voicevox_pid
-        .lock()
-        .map(|p| p.is_some())
-        .unwrap_or(false);
+    let managed_pid = reap_if_exited(&state.voicevox_process);
+    let pid = managed_pid.or_else(|| find_pid_on_port(VOICEVOX_PORT));
+    let managed = managed_pid.is_some();
     let can_download = get_engine_dir_name() != "unknown";
     let is_downloading = state.voicevox_downloading.load(Ordering::Relaxed);
 
@@ -468,52 +910,17 @@ pub async fn start_voicevox(
 
     log::info!("Starting VOICEVOX from: {}", voicevox_path.display());
 
-    let child = if voicevox_path.extension().is_some_and(|e| e == "app")
-        || voicevox_path.to_string_lossy().contains(".app")
-    {
-        // macOS .app bundle
-        Command::new("open")
-            .args([
-                "-a",
-                &voicevox_path.to_string_lossy(),
-                "--args",
-                "--no-window",
-            ])
-            .spawn()
-            .map_err(|e| format!("Failed to launch VOICEVOX: {e}"))?
+    let (mut child, launched_via_open) = spawn_voicevox_process(&voicevox_path)?;
+    if launched_via_open {
+        let _ = child.wait();
+        replace_managed_process(&state.voicevox_process, None);
     } else {
-        // Direct executable
-        let engine_dir = voicevox_path
-            .parent()
-            .ok_or("Invalid engine path")?
-            .to_path_buf();
-        Command::new(&voicevox_path)
-            .args(["--host", "127.0.0.1"])
-            .current_dir(&engine_dir)
-            .env("DYLD_LIBRARY_PATH", &engine_dir)
-            .spawn()
-            .map_err(|e| format!("Failed to launch VOICEVOX: {e}"))?
-    };
-
-    let launcher_pid = child.id();
-    {
-        let mut pid_lock = state.voicevox_pid.lock().map_err(|e| e.to_string())?;
-        *pid_lock = Some(launcher_pid);
+        replace_managed_process(&state.voicevox_process, Some(ManagedProcess::Child(child)));
     }
 
-    // Wait for VOICEVOX to become responsive (up to 30s)
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if is_voicevox_running().await {
-            let mut pid_lock = state.voicevox_pid.lock().map_err(|e| e.to_string())?;
-            *pid_lock = find_pid_on_port(VOICEVOX_PORT).or(Some(launcher_pid));
-            log::info!("VOICEVOX started successfully");
-            let _ = app.emit("voicevox-status-changed", true);
-            return Ok(());
-        }
-    }
-
-    Err("VOICEVOX launched but did not respond within 30 seconds".to_string())
+    wait_for_voicevox_ready(&app, &state, launched_via_open).await?;
+    log::info!("VOICEVOX started successfully");
+    Ok(())
 }
 
 #[tauri::command]
@@ -521,9 +928,13 @@ pub async fn stop_voicevox(
     app: AppHandle,
     state: State<'_, TTSProcessState>,
 ) -> Result<(), String> {
-    let pid = state.voicevox_pid.lock().map_err(|e| e.to_string())?.take();
-    if let Some(pid) = pid {
-        tokio::task::spawn_blocking(move || kill_pid(pid))
+    let process = state
+        .voicevox_process
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take();
+    if let Some(process) = process {
+        tokio::task::spawn_blocking(move || process.stop())
             .await
             .map_err(|e| format!("Task error: {e}"))??;
     }
@@ -565,7 +976,7 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
     }
 
     let seven_zip = find_7z().ok_or(
-        "7z is not installed. Install with: brew install p7zip (macOS) or apt install p7zip-full (Linux)"
+        "7z is not installed. Install with: brew install p7zip (macOS), winget install 7zip.7zip (Windows), or apt install p7zip-full (Linux)",
     )?;
 
     let download_url = format!(
@@ -665,13 +1076,15 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
     let archive_clone = archive_path.clone();
     let seven_zip_clone = seven_zip.clone();
     tokio::task::spawn_blocking(move || {
-        let status = Command::new(&seven_zip_clone)
-            .args([
-                "x",
-                &archive_clone.to_string_lossy(),
-                &format!("-o{}", dest_dir_clone.to_string_lossy()),
-                "-y",
-            ])
+        let mut cmd = Command::new(&seven_zip_clone);
+        cmd.args([
+            "x",
+            &archive_clone.to_string_lossy(),
+            &format!("-o{}", dest_dir_clone.to_string_lossy()),
+            "-y",
+        ]);
+        configure_background_command(&mut cmd);
+        let status = cmd
             .output()
             .map_err(|e| format!("7z extraction failed: {e}"))?;
 
@@ -710,14 +1123,15 @@ pub async fn sbv2_status(
 ) -> Result<SBV2Status, String> {
     let port = port.unwrap_or(5001);
     let running = is_sbv2_running(port).await;
-    let pid = find_listening_pid_on_port(port);
+    let managed_pid = reap_if_exited(&state.sbv2_process);
+    let pid = managed_pid.or_else(|| find_listening_pid_on_port(port));
     let python = find_python();
     let installed = python
         .as_ref()
         .map(|p| check_sbv2_installed(p))
         .unwrap_or(false);
     let has_models = sbv2_has_models();
-    let managed = state.sbv2_pid.lock().map(|p| p.is_some()).unwrap_or(false);
+    let managed = managed_pid.is_some();
 
     Ok(SBV2Status {
         running,
@@ -761,22 +1175,22 @@ pub async fn start_sbv2(
 
     log::info!("Starting SBV2 with {} on port {port}", python);
 
-    let child = Command::new(&python)
-        .args([
-            server_path.to_string_lossy().as_ref(),
-            "--port",
-            &port.to_string(),
-            "--models",
-            models_path.to_string_lossy().as_ref(),
-        ])
-        .env("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
+    let mut cmd = Command::new(&python);
+    cmd.args([
+        server_path.to_string_lossy().as_ref(),
+        "--port",
+        &port.to_string(),
+        "--models",
+        models_path.to_string_lossy().as_ref(),
+    ])
+    .env("CMAKE_POLICY_VERSION_MINIMUM", "3.5");
+    configure_background_command(&mut cmd);
+
+    let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start SBV2: {e}"))?;
 
-    {
-        let mut pid_lock = state.sbv2_pid.lock().map_err(|e| e.to_string())?;
-        *pid_lock = Some(child.id());
-    }
+    replace_managed_process(&state.sbv2_process, Some(ManagedProcess::Child(child)));
 
     // Wait for SBV2 to respond (model loading can take 30-120s)
     for _ in 0..120 {
@@ -784,6 +1198,25 @@ pub async fn start_sbv2(
         if is_sbv2_running(port).await {
             log::info!("SBV2 started on port {port}");
             return Ok(());
+        }
+
+        let exited_status = {
+            let mut guard = state.sbv2_process.lock().map_err(|e| e.to_string())?;
+            match guard.as_mut() {
+                Some(ManagedProcess::Child(child)) => match child.try_wait() {
+                    Ok(Some(status)) => {
+                        *guard = None;
+                        Some(status)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if let Some(status) = exited_status {
+            return Err(format!(
+                "SBV2 process exited unexpectedly during startup ({status})"
+            ));
         }
     }
 
@@ -794,13 +1227,103 @@ pub async fn start_sbv2(
 pub async fn stop_sbv2(port: Option<u16>, state: State<'_, TTSProcessState>) -> Result<(), String> {
     let port = port.unwrap_or(5001);
 
-    let pid = state.sbv2_pid.lock().map_err(|e| e.to_string())?.take();
-    if let Some(pid) = pid {
-        tokio::task::spawn_blocking(move || kill_pid(pid))
+    let process = state.sbv2_process.lock().map_err(|e| e.to_string())?.take();
+    if let Some(process) = process {
+        tokio::task::spawn_blocking(move || process.stop())
             .await
             .map_err(|e| format!("Task error: {e}"))??;
     }
 
     log::info!("SBV2 stopped on port {port}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_helpers_support_windows_macos_and_linux() {
+        assert_eq!(platform_key_for("windows", "x86_64"), "windows-x64");
+        assert_eq!(platform_key_for("windows", "aarch64"), "windows-arm64");
+        assert_eq!(platform_key_for("macos", "aarch64"), "darwin-arm64");
+        assert_eq!(platform_key_for("linux", "x86_64"), "linux-x64");
+
+        assert_eq!(engine_dir_name_for("windows", "x86_64"), "windows-cpu");
+        assert_eq!(engine_dir_name_for("windows", "aarch64"), "windows-cpu");
+        assert_eq!(engine_dir_name_for("macos", "aarch64"), "macos-arm64");
+        assert_eq!(engine_dir_name_for("linux", "x86_64"), "linux-cpu-x64");
+        assert_eq!(voicevox_executable_name_for("windows"), "run.exe");
+        assert_eq!(voicevox_executable_name_for("linux"), "run");
+    }
+
+    #[test]
+    fn candidate_voicevox_paths_for_windows_use_run_exe_and_no_hardcoded_dev_path() {
+        let data = Path::new("/data/engines/voicevox");
+        let home = Path::new("/Users/test");
+        let local = Path::new("/Users/test/AppData/Local");
+        let pf = Path::new("/Program Files");
+
+        let paths = candidate_voicevox_paths(
+            "windows",
+            "windows-cpu",
+            Some(data),
+            None,
+            Some(home),
+            Some(local),
+            Some(pf),
+        );
+
+        assert!(paths
+            .iter()
+            .any(|p| p.ends_with("windows-cpu/run.exe") || p.ends_with("windows-cpu\\run.exe")));
+        assert!(paths.iter().any(|p| {
+            p.to_string_lossy().contains("VOICEVOX") && p.to_string_lossy().ends_with("run.exe")
+        }));
+        assert!(paths.iter().all(|p| !p
+            .to_string_lossy()
+            .contains("Documents/GitHub/tama-desktop")));
+    }
+
+    #[test]
+    fn parse_windows_netstat_matches_ipv4_and_ipv6_ports() {
+        let sample = r#"
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1120
+  TCP    127.0.0.1:50021        0.0.0.0:0              LISTENING       8432
+  TCP    127.0.0.1:50021        127.0.0.1:51234        ESTABLISHED     9999
+  TCP    [::1]:5001             [::]:0                 LISTENING       4567
+"#;
+        assert_eq!(parse_windows_netstat_pid(sample, 50021, true), Some(8432));
+        assert_eq!(parse_windows_netstat_pid(sample, 5001, true), Some(4567));
+        assert_eq!(parse_windows_netstat_pid(sample, 5002, true), None);
+        assert_eq!(parse_windows_netstat_pid(sample, 50021, false), Some(8432));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_child_shutdown_kills_and_reaps_without_zombie() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+
+        let state = TTSProcessState::new();
+        replace_managed_process(&state.voicevox_process, Some(ManagedProcess::Child(child)));
+        assert_eq!(reap_if_exited(&state.voicevox_process), Some(pid));
+
+        shutdown(&state);
+
+        assert_eq!(reap_if_exited(&state.voicevox_process), None);
+        assert!(
+            !is_pid_alive(pid),
+            "managed child process {pid} should be terminated and reaped"
+        );
+    }
 }

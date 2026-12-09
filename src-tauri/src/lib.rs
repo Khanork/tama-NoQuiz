@@ -3,8 +3,10 @@ mod voice_session;
 mod whisper;
 
 #[cfg(desktop)]
+use tauri::menu::Menu;
+#[cfg(target_os = "macos")]
 use tauri::menu::{
-    AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    AboutMetadataBuilder, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
 };
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
