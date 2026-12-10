@@ -678,6 +678,7 @@ function summarizeModelRun(run) {
     parameters: run.showInfo?.parameters ?? "n/a",
     processor: run.psInfo?.processor ?? "n/a",
     is100PercentGpu: run.psInfo?.is100PercentGpu ?? null,
+    context: run.psInfo?.context ?? "n/a",
     ollamaSize: run.psInfo?.size ?? "n/a",
     vramUsedMiB: run.nvidiaSmi?.memoryUsedMiB ?? null,
     vramTotalMiB: run.nvidiaSmi?.memoryTotalMiB ?? null,
@@ -709,13 +710,13 @@ function renderSummaryMarkdown(report) {
   lines.push("");
   lines.push("## Bảng tổng hợp tự động");
   lines.push("");
-  lines.push("| Model | API | Quant | CPU/GPU (`ollama ps`) | VRAM (MiB) | TTFT hội thoại (ms) | Tốc độ (tok/s) | JSON đúng schema | Sửa ngữ pháp khớp gold | Hội thoại sạch JP | Lọt romaji/EN | Lọt thinking | Giải thích VI |");
-  lines.push("| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- |");
+  lines.push("| Model | API | Quant | Ctx | CPU/GPU (`ollama ps`) | VRAM (MiB) | TTFT hội thoại (ms) | Tốc độ (tok/s) | JSON đúng schema | Sửa ngữ pháp khớp gold | Hội thoại sạch JP | Lọt romaji/EN | Lọt thinking | Giải thích VI |");
+  lines.push("| --- | --- | --- | ---: | --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- |");
 
   for (const s of report.summaries) {
     const vram = s.vramUsedMiB !== null ? `${s.vramUsedMiB}/${s.vramTotalMiB}` : "n/a";
     lines.push(
-      `| \`${s.model}\` | \`${s.api}\` | ${s.quantization} | ${s.processor} | ${vram} | ${s.medianConvTtftMs ?? "n/a"} | ${s.medianTokPerSec ?? "n/a"} | ${s.jsonSchemaPassPct} | ${s.gramGoldPassPct} | ${s.convCleanPct} | ${s.convRomajiLeakPct} | ${s.thinkLeakPct} | ${s.viBasicPassPct} |`
+      `| \`${s.model}\` | \`${s.api}\` | ${s.quantization} | ${s.context} | ${s.processor} | ${vram} | ${s.medianConvTtftMs ?? "n/a"} | ${s.medianTokPerSec ?? "n/a"} | ${s.jsonSchemaPassPct} | ${s.gramGoldPassPct} | ${s.convCleanPct} | ${s.convRomajiLeakPct} | ${s.thinkLeakPct} | ${s.viBasicPassPct} |`
     );
   }
   lines.push("");
@@ -731,10 +732,11 @@ async function runSingleTarget({ target, cases, suite, args, prevLocalModel }) {
   let nvidiaSmi = null;
 
   if (target.kind === "ollama") {
-    if (prevLocalModel && prevLocalModel !== target.model) {
+    if (prevLocalModel) {
       await unloadOllamaModel(args.ollamaUrl, prevLocalModel);
     }
     showInfo = parseOllamaShow(safeExec("ollama", ["show", target.model]));
+    const warmupTimeoutMs = Math.max(args.timeoutMs, 180_000);
 
     // Warm up the model once so ollama ps and nvidia-smi capture real loaded GPU/CPU allocation
     try {
@@ -749,7 +751,7 @@ async function runSingleTarget({ target, cases, suite, args, prevLocalModel }) {
           numCtx: args.numCtx,
           schemaObj: null,
           disableThinking: args.thinking === "off",
-          timeoutMs: args.timeoutMs,
+          timeoutMs: warmupTimeoutMs,
         });
       } else {
         await callOllamaV1Stream({
@@ -762,7 +764,7 @@ async function runSingleTarget({ target, cases, suite, args, prevLocalModel }) {
           maxTokens: 16,
           schemaObj: null,
           disableThinking: args.thinking === "off",
-          timeoutMs: args.timeoutMs,
+          timeoutMs: warmupTimeoutMs,
         });
       }
       psInfo = parseOllamaPs(safeExec("ollama", ["ps"]), target.model);
