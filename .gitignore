@@ -21,6 +21,9 @@ voicevox-engine/
 # Logs
 *.log
 
+# Local LLM benchmark raw outputs
+eval/results/
+
 # Old browser-based VAD assets (no longer used; VAD runs natively in Rust)
 public/ort-wasm-simd-threaded*.wasm
 public/silero_vad*.onnx

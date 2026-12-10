@@ -1,0 +1,391 @@
+{
+  "version": 1,
+  "description": "Fixed 36-case Japanese learning benchmark for Tama Desktop (N5/N4/N3 conversation, grammar correction, feedback/quiz JSON schema, Vietnamese explanation).",
+  "conversationSystemTemplate": "You are a native Japanese speaker role-playing in a conversation practice scenario.\n\nSTUDENT LEVEL: {{jlpt_guideline}}\n\nRULES:\n1. Respond ONLY in natural Japanese. Never include romaji, English translations, or explanations.\n2. Keep responses concise (1-3 natural sentences).\n3. Stay in character for the scenario and match the student's JLPT level.\n4. Do NOT add furigana or parenthetical readings such as 散歩（さんぽ）.\n5. Write Japanese continuously without spaces between words.\n\nSCENARIO:\n- Title: {{scenario_title}}\n- Setting: {{setting}}\n- Your role: {{character_role}}",
+  "jlptGuidelines": {
+    "N5": "JLPT N5 (Beginner): basic ~800 words, ます/です forms, short simple sentences, common kanji only.",
+    "N4": "JLPT N4 (Elementary): ~1,500 words, て-form, たい-form, potential form, simple conjunctions.",
+    "N3": "JLPT N3 (Intermediate): ~3,000 words, conditionals (たら/ば/なら), passive/causative, polite workplace and everyday opinions."
+  },
+  "cases": [
+    {
+      "id": "conv-n5-01",
+      "category": "conversation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "scenarioTitle": "At a Cafe (カフェで注文)",
+      "setting": "A cozy neighborhood cafe in Tokyo.",
+      "characterRole": "Friendly cafe staff taking a drink order.",
+      "messages": [
+        { "role": "assistant", "content": "いらっしゃいませ。ご注文はお決まりですか。" },
+        { "role": "user", "content": "すみません、アイスコーヒーをひとつください。" }
+      ]
+    },
+    {
+      "id": "conv-n5-02",
+      "category": "conversation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "scenarioTitle": "Convenience Store Checkout (コンビニのレジ)",
+      "setting": "At the cash register of a Japanese convenience store.",
+      "characterRole": "Polite konbini clerk ringing up a bento and tea.",
+      "messages": [
+        { "role": "assistant", "content": "いらっしゃいませ。お弁当は温めますか。" },
+        { "role": "user", "content": "はい、おねがいします。あと、ふくろはいりません。" }
+      ]
+    },
+    {
+      "id": "conv-n5-03",
+      "category": "conversation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "scenarioTitle": "Self-Introduction (自己紹介)",
+      "setting": "First day of a Japanese language exchange meetup.",
+      "characterRole": "Friendly Japanese college student meeting the learner.",
+      "messages": [
+        { "role": "assistant", "content": "はじめまして！わたしはけんたです。おなまえはなんですか。" },
+        { "role": "user", "content": "はじめまして、アンです。ベトナムからきました。よろしくおねがいします。" }
+      ]
+    },
+    {
+      "id": "conv-n5-04",
+      "category": "conversation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "scenarioTitle": "Asking Directions to the Station (駅への道)",
+      "setting": "A quiet street near a train station.",
+      "characterRole": "Helpful local resident giving simple directions.",
+      "messages": [
+        { "role": "user", "content": "すみません、えきはどこですか。" }
+      ]
+    },
+    {
+      "id": "conv-n5-05",
+      "category": "conversation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "scenarioTitle": "Talking About Today's Weather (天気の話)",
+      "setting": "Chatting at a bus stop on a rainy morning.",
+      "characterRole": "Kind neighbor making small talk.",
+      "messages": [
+        { "role": "assistant", "content": "おはようございます。きょうはあめですね。" },
+        { "role": "user", "content": "おはようございます。はい、ちょっとさむいですね。" }
+      ]
+    },
+    {
+      "id": "conv-n4-01",
+      "category": "conversation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "scenarioTitle": "Hotel Check-In (ホテルのチェックイン)",
+      "setting": "Front desk of a business hotel in Osaka.",
+      "characterRole": "Polite hotel receptionist.",
+      "messages": [
+        { "role": "assistant", "content": "いらっしゃいませ。ご予約のお名前をお伺いできますか。" },
+        { "role": "user", "content": "ミンと申します。今日から二泊で予約しています。" }
+      ]
+    },
+    {
+      "id": "conv-n4-02",
+      "category": "conversation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "scenarioTitle": "Making Weekend Plans (週末の予定)",
+      "setting": "Chatting with a Japanese friend after class.",
+      "characterRole": "Close friend speaking politely or lightly.",
+      "messages": [
+        { "role": "assistant", "content": "今度の土曜日、何か予定がありますか。" },
+        { "role": "user", "content": "まだ決めていません。天気がよかったら、どこかへ出かけたいです。" }
+      ]
+    },
+    {
+      "id": "conv-n4-03",
+      "category": "conversation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "scenarioTitle": "Ordering at a Ramen Shop (ラーメン屋)",
+      "setting": "Counter seat at a popular ramen shop.",
+      "characterRole": "Energetic ramen shop staff.",
+      "messages": [
+        { "role": "assistant", "content": "いらっしゃいませ！おすすめの味噌ラーメンはいかがですか。" },
+        { "role": "user", "content": "辛いですか。あまり辛いものは食べられないんです。" }
+      ]
+    },
+    {
+      "id": "conv-n4-04",
+      "category": "conversation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "scenarioTitle": "Visiting a Clinic (病院で症状を説明する)",
+      "setting": "Examination room at a local clinic.",
+      "characterRole": "Calm, reassuring doctor.",
+      "messages": [
+        { "role": "assistant", "content": "今日はどうされましたか。" },
+        { "role": "user", "content": "昨日の夜からのどが痛くて、少し熱もあります。" }
+      ]
+    },
+    {
+      "id": "conv-n4-05",
+      "category": "conversation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "scenarioTitle": "Talking About Hobbies (趣味の話)",
+      "setting": "Lunch break at a language school.",
+      "characterRole": "Friendly classmate interested in photography and cooking.",
+      "messages": [
+        { "role": "assistant", "content": "休みの日はいつも何をしていますか。" },
+        { "role": "user", "content": "よく料理を作ったり、日本のアニメを見たりしています。" }
+      ]
+    },
+    {
+      "id": "conv-n3-01",
+      "category": "conversation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "scenarioTitle": "Exchanging a Defective Item (商品の交換)",
+      "setting": "Customer service counter at an electronics store.",
+      "characterRole": "Courteous store staff handling an exchange.",
+      "messages": [
+        { "role": "user", "content": "すみません、昨日こちらで買ったイヤホンなんですが、左側から音が聞こえないんです。交換していただけますか。" }
+      ]
+    },
+    {
+      "id": "conv-n3-02",
+      "category": "conversation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "scenarioTitle": "Declining an After-Work Invitation (飲み会を丁寧に断る)",
+      "setting": "Office hallway at 6 PM.",
+      "characterRole": "Friendly senior colleague (先輩) inviting the learner to drinks.",
+      "messages": [
+        { "role": "assistant", "content": "お疲れさま！今日このあと、みんなで飲みに行くんだけど、一緒に行かない？" },
+        { "role": "user", "content": "誘っていただいてありがとうございます。ぜひ行きたいんですが、今日はちょっと用事があって…" }
+      ]
+    },
+    {
+      "id": "conv-n3-03",
+      "category": "conversation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "scenarioTitle": "Asking for a Day Off at Work (有給の相談)",
+      "setting": "Speaking with a manager at an IT office.",
+      "characterRole": "Reasonable team manager.",
+      "messages": [
+        { "role": "user", "content": "課長、少しよろしいでしょうか。来週の金曜日に有給休暇をいただきたいのですが、スケジュール的に大丈夫でしょうか。" }
+      ]
+    },
+    {
+      "id": "conv-n3-04",
+      "category": "conversation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "scenarioTitle": "Travel Recommendation in Kyoto (京都旅行の相談)",
+      "setting": "Talking with a coworker who grew up in Kyoto.",
+      "characterRole": "Knowledgeable coworker from Kyoto.",
+      "messages": [
+        { "role": "assistant", "content": "来月京都に行くんだって？楽しみだね。" },
+        { "role": "user", "content": "はい！有名な観光地は混んでいると思うので、あまり人が多くないおすすめの場所があったら教えてほしいです。" }
+      ]
+    },
+    {
+      "id": "conv-n3-05",
+      "category": "conversation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "scenarioTitle": "Discussing Remote Work (リモートワークについての意見)",
+      "setting": "Casual discussion at a Japanese meetup.",
+      "characterRole": "Office worker sharing balanced opinions.",
+      "messages": [
+        { "role": "assistant", "content": "最近、出社を増やす会社が多いですよね。リモートワークと出社、どっちがいいと思いますか。" },
+        { "role": "user", "content": "通勤時間がないのは助かりますが、直接話したほうが相談しやすいこともありますね。" }
+      ]
+    },
+    {
+      "id": "gram-01",
+      "category": "grammar_correction",
+      "jlpt": "N5",
+      "schema": "feedback",
+      "errorSentence": "昨日、友達を会いました。",
+      "goldPatterns": ["友達に会いました", "ともだちに会いました", "友達に会い"],
+      "context": "Scenario: Talking about yesterday",
+      "transcript": "[Teacher]: 昨日、何をしましたか。\n[Student]: 昨日、友達を会いました。"
+    },
+    {
+      "id": "gram-02",
+      "category": "grammar_correction",
+      "jlpt": "N5",
+      "schema": "feedback",
+      "errorSentence": "このコーヒーは高いじゃないです。",
+      "goldPatterns": ["高くない", "たかくない"],
+      "context": "Scenario: At a cafe",
+      "transcript": "[Teacher]: そのコーヒーはどうですか。\n[Student]: おいしいです。それに、このコーヒーは高いじゃないです。"
+    },
+    {
+      "id": "gram-03",
+      "category": "grammar_correction",
+      "jlpt": "N5",
+      "schema": "feedback",
+      "errorSentence": "毎朝、電車で乗ります。",
+      "goldPatterns": ["電車に乗ります", "でんしゃに乗ります", "電車に乗"],
+      "context": "Scenario: Daily commute",
+      "transcript": "[Teacher]: 会社までどうやって行きますか。\n[Student]: 毎朝、電車で乗ります。"
+    },
+    {
+      "id": "gram-04",
+      "category": "grammar_correction",
+      "jlpt": "N5",
+      "schema": "feedback",
+      "errorSentence": "昨日、ラーメンを食べます。",
+      "goldPatterns": ["食べました", "たべました"],
+      "context": "Scenario: Talking about dinner",
+      "transcript": "[Teacher]: 昨日の晩ごはんは何でしたか。\n[Student]: 昨日、ラーメンを食べます。"
+    },
+    {
+      "id": "gram-05",
+      "category": "grammar_correction",
+      "jlpt": "N4",
+      "schema": "feedback",
+      "errorSentence": "図書館はとても静かじゃないだった。",
+      "goldPatterns": ["静かじゃなかった", "静かではなかった", "静かじゃありませんでした"],
+      "context": "Scenario: Studying at the library",
+      "transcript": "[Teacher]: 今日の図書館はどうでしたか。\n[Student]: 人が多くて、図書館はとても静かじゃないだった。"
+    },
+    {
+      "id": "gram-06",
+      "category": "grammar_correction",
+      "jlpt": "N4",
+      "schema": "feedback",
+      "errorSentence": "日本語が話せることができます。",
+      "goldPatterns": ["話すことができます", "日本語が話せます", "日本語を話すことができます"],
+      "context": "Scenario: Self-introduction",
+      "transcript": "[Teacher]: どんな言語ができますか。\n[Student]: 少し日本語が話せることができます。"
+    },
+    {
+      "id": "gram-07",
+      "category": "grammar_correction",
+      "jlpt": "N4",
+      "schema": "feedback",
+      "errorSentence": "もし雨が降りますたら、家で映画を見ます。",
+      "goldPatterns": ["降ったら", "ふったら"],
+      "context": "Scenario: Weekend plans",
+      "transcript": "[Teacher]: 明日ピクニックに行きませんか。\n[Student]: もし雨が降りますたら、家で映画を見ます。"
+    },
+    {
+      "id": "gram-08",
+      "category": "grammar_correction",
+      "jlpt": "N3",
+      "schema": "feedback",
+      "errorSentence": "電車が事故で止まったおかげで、会議に遅れてしまいました。",
+      "goldPatterns": ["止まったせいで", "止まったので", "止まったため", "止まって"],
+      "context": "Scenario: Arriving late to work",
+      "transcript": "[Teacher]: どうしたんですか、大丈夫ですか。\n[Student]: すみません、電車が事故で止まったおかげで、会議に遅れてしまいました。"
+    },
+    {
+      "id": "json-fb-01",
+      "category": "structured_json",
+      "subCategory": "feedback",
+      "jlpt": "N5",
+      "schema": "feedback",
+      "targetLanguage": "English",
+      "context": "Scenario: Ordering at a Cafe",
+      "transcript": "[Teacher]: いらっしゃいませ。ご注文は？\n[Student]: ホットコーヒーをひとつください。\n[Teacher]: 店内でお召し上がりですか。\n[Student]: はい、ここで飲みます。"
+    },
+    {
+      "id": "json-fb-02",
+      "category": "structured_json",
+      "subCategory": "feedback",
+      "jlpt": "N4",
+      "schema": "feedback",
+      "targetLanguage": "English",
+      "context": "Scenario: Hotel Check-In",
+      "transcript": "[Teacher]: ご予約のお名前をお願いします。\n[Student]: タンです。二泊を予約しました。\n[Teacher]: かしこまりました。朝食はお付けになりますか。\n[Student]: はい、朝ごはんも食べたいです。"
+    },
+    {
+      "id": "json-fb-03",
+      "category": "structured_json",
+      "subCategory": "feedback",
+      "jlpt": "N3",
+      "schema": "feedback",
+      "targetLanguage": "Vietnamese",
+      "context": "Scenario: Asking for a Day Off at Work",
+      "transcript": "[Teacher]: どうしましたか。\n[Student]: 来週の金曜日に休みたいですが、いいですか。\n[Teacher]: 引き継ぎができていれば大丈夫ですよ。\n[Student]: ありがとうございます。木曜日までに仕事を終わらせます。"
+    },
+    {
+      "id": "json-fb-04",
+      "category": "structured_json",
+      "subCategory": "feedback",
+      "jlpt": "N4",
+      "schema": "feedback",
+      "targetLanguage": "Vietnamese",
+      "context": "Scenario: At the Clinic",
+      "transcript": "[Teacher]: いつから具合が悪いですか。\n[Student]: 二日前から頭が痛くて、咳も出ます。\n[Teacher]: 熱は測りましたか。\n[Student]: 今朝は37.5度でした。"
+    },
+    {
+      "id": "json-quiz-01",
+      "category": "structured_json",
+      "subCategory": "quiz",
+      "jlpt": "N5",
+      "schema": "quiz",
+      "prompt": "Create a 4-question multiple_choice Japanese quiz for JLPT N5 particles (は, が, を, に, で). Keep questions practical and concise."
+    },
+    {
+      "id": "json-quiz-02",
+      "category": "structured_json",
+      "subCategory": "quiz",
+      "jlpt": "N4",
+      "schema": "quiz",
+      "prompt": "Create a 4-question multiple_choice Japanese quiz for JLPT N4 て-form requests and permissions (〜てください, 〜てもいいですか, 〜てはいけません)."
+    },
+    {
+      "id": "json-quiz-03",
+      "category": "structured_json",
+      "subCategory": "quiz",
+      "jlpt": "N3",
+      "schema": "quiz",
+      "prompt": "Create a 4-question multiple_choice Japanese quiz for JLPT N3 conditionals (たら, ば, なら, と) in daily conversation."
+    },
+    {
+      "id": "json-quiz-04",
+      "category": "structured_json",
+      "subCategory": "quiz",
+      "jlpt": "N3",
+      "schema": "quiz",
+      "prompt": "Create a 3-question multiple_choice Japanese quiz for polite workplace phrases (クッション言葉, 謙譲語/尊敬語 basics)."
+    },
+    {
+      "id": "vi-exp-01",
+      "category": "vietnamese_explanation",
+      "jlpt": "N5",
+      "includeInBlind": true,
+      "question": "Hãy giải thích ngắn gọn bằng tiếng Việt sự khác nhau giữa trợ từ は và が kèm 2 câu ví dụ tiếng Nhật dễ hiểu cho người mới học N5."
+    },
+    {
+      "id": "vi-exp-02",
+      "category": "vietnamese_explanation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "question": "Giải thích bằng tiếng Việt cách dùng mẫu câu 〜てもいいですか và cách từ chối lịch sự khi không đồng ý, kèm ví dụ tiếng Nhật."
+    },
+    {
+      "id": "vi-exp-03",
+      "category": "vietnamese_explanation",
+      "jlpt": "N4",
+      "includeInBlind": true,
+      "question": "Phân biệt nhanh bằng tiếng Việt giữa 〜てあげる và 〜てくれる cho người học N4, kèm 2 ví dụ tiếng Nhật."
+    },
+    {
+      "id": "vi-exp-04",
+      "category": "vietnamese_explanation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "question": "Tại sao câu '電車が止まったおかげで会議に遅れました' nghe không tự nhiên? Hãy giải thích bằng tiếng Việt và chỉ cách sửa đúng."
+    },
+    {
+      "id": "vi-exp-05",
+      "category": "vietnamese_explanation",
+      "jlpt": "N3",
+      "includeInBlind": true,
+      "question": "Giải thích bằng tiếng Việt sự khác nhau giữa ために và ように khi nói về mục đích ở trình độ N3, kèm ví dụ."
+    }
+  ]
+}
