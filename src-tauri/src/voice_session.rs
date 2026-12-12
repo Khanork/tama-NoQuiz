@@ -37,6 +37,7 @@ const MIN_SPEECH_RATIO: f32 = 0.15;
 
 const RESAMPLER_CHUNK: usize = 1024;
 const AMPLITUDE_INTERVAL_MS: u64 = 50;
+const MAX_VOICE_LOG_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB per log file, 1 rotated backup
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -214,14 +215,50 @@ impl FrameResampler {
     }
 }
 
-fn diag_log(msg: &str) {
+fn rotated_log_path(log_path: &Path) -> PathBuf {
+    let mut name = log_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "tama-voice.log".into());
+    name.push(".1");
+    log_path.with_file_name(name)
+}
+
+/// Append a diagnostic line to `log_path`, rotating to `<log_path>.1` once the
+/// file reaches `max_bytes`. Never logs user transcripts or secrets.
+fn append_rotating_log(log_path: &Path, max_bytes: u64, msg: &str) {
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    if let Ok(meta) = std::fs::metadata(log_path) {
+        if meta.len() >= max_bytes {
+            let backup = rotated_log_path(log_path);
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(log_path, &backup);
+        }
+    }
+
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/tmp/tama-voice.log")
+        .open(log_path)
     {
         let _ = writeln!(f, "{}", msg);
         let _ = f.flush();
+    }
+}
+
+fn voice_log_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join("tama-voice.log"))
+}
+
+fn diag_log(app: &AppHandle, msg: &str) {
+    if let Some(path) = voice_log_path(app) {
+        append_rotating_log(&path, MAX_VOICE_LOG_BYTES, msg);
     }
 }
 
@@ -279,7 +316,10 @@ where
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use super::{downmix_samples, segment_has_enough_speech, vad_model_candidates, RecordingMode};
+    use super::{
+        append_rotating_log, downmix_samples, rotated_log_path, segment_has_enough_speech,
+        vad_model_candidates, RecordingMode,
+    };
 
     #[test]
     fn converts_i16_mono_to_f32() {
@@ -330,6 +370,31 @@ mod tests {
             "/app/src-tauri/resources/silero_vad.onnx"
         )));
     }
+
+    #[test]
+    fn rotating_log_writes_and_rotates_when_exceeding_max_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "tama-log-rotate-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let log_file = dir.join("tama-voice.log");
+        let backup_file = rotated_log_path(&log_file);
+
+        append_rotating_log(&log_file, 32, "first line of diagnostic data");
+        append_rotating_log(&log_file, 32, "second line triggers rotation");
+        append_rotating_log(&log_file, 32, "third line after rotation");
+
+        let current = std::fs::read_to_string(&log_file).expect("read active log");
+        let rotated = std::fs::read_to_string(&backup_file).expect("read rotated log");
+        assert!(current.contains("third line after rotation"));
+        assert!(rotated.contains("second line triggers rotation"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ── Worker: owns the cpal stream + runs VAD pipeline ────────────────────────
@@ -374,7 +439,7 @@ fn run_worker(
         supported_config.sample_format()
     );
     log::info!("{}", dev_info);
-    diag_log(&dev_info);
+    diag_log(&app, &dev_info);
 
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
     let config: cpal::StreamConfig = supported_config.into();
@@ -412,14 +477,14 @@ fn run_worker(
     }
 
     // -- Initialize VAD --
-    diag_log(&format!("Loading VAD model from: {}", vad_model_path));
+    diag_log(&app, &format!("Loading VAD model from: {}", vad_model_path));
     let mut vad = match vad_rs::Vad::new(&vad_model_path, TARGET_SAMPLE_RATE as usize) {
         Ok(v) => {
-            diag_log("VAD initialized successfully");
+            diag_log(&app, "VAD initialized successfully");
             v
         }
         Err(e) => {
-            diag_log(&format!("VAD init failed: {e}"));
+            diag_log(&app, &format!("VAD init failed: {e}"));
             let _ = ready_tx.send(Err(format!("VAD init failed: {e}")));
             return;
         }
@@ -427,7 +492,7 @@ fn run_worker(
 
     // Signal success to the calling command
     let _ = ready_tx.send(Ok(()));
-    diag_log("Worker ready, entering processing loop");
+    diag_log(&app, "Worker ready, entering processing loop");
 
     // -- Processing loop --
     let mut resampler = FrameResampler::new(
@@ -495,7 +560,7 @@ fn run_worker(
                 is_speech
             );
             log::info!("{}", msg);
-            diag_log(&msg);
+            diag_log(&app, &msg);
             last_diag_log = Instant::now();
         }
 
@@ -514,7 +579,7 @@ fn run_worker(
         if recording_mode == RecordingMode::PushToTalk {
             if push_to_talk_active.load(Ordering::Relaxed) {
                 if !is_speech {
-                    diag_log("Push-to-talk recording started");
+                    diag_log(&app, "Push-to-talk recording started");
                     is_speech = true;
                     speech_start = Some(Instant::now());
                     last_speech_time = None;
@@ -539,7 +604,7 @@ fn run_worker(
                                 speech_frame_count += 1;
                             }
                             Ok(_) => {}
-                            Err(err) => diag_log(&format!("VAD compute error: {err:?}")),
+                            Err(err) => diag_log(&app, &format!("VAD compute error: {err:?}")),
                         }
                     }
                 });
@@ -609,7 +674,7 @@ fn run_worker(
             let result = match vad.compute(frame) {
                 Ok(r) => r,
                 Err(e) => {
-                    diag_log(&format!("VAD compute error: {e:?}"));
+                    diag_log(&app, &format!("VAD compute error: {e:?}"));
                     return;
                 }
             };
@@ -622,7 +687,7 @@ fn run_worker(
                 consecutive_speech += 1;
 
                 if !is_speech && consecutive_speech >= ONSET_FRAMES {
-                    diag_log("Speech onset");
+                    diag_log(&app, "Speech onset");
                     is_speech = true;
                     speech_start = Some(Instant::now());
                     last_speech_time = Some(Instant::now());
@@ -744,7 +809,7 @@ fn finalize_speech(
         speech_ratio * 100.0,
     );
     log::info!("{}", seg_msg);
-    diag_log(&seg_msg);
+    diag_log(app, &seg_msg);
 
     let has_enough_speech =
         segment_has_enough_speech(recording_mode, speech_frame_count, total_frame_count);
@@ -760,7 +825,7 @@ fn finalize_speech(
                     audio.len() as f64 / TARGET_SAMPLE_RATE as f64
                 );
                 log::info!("{}", tx_msg);
-                diag_log(&tx_msg);
+                diag_log(app, &tx_msg);
                 let _ = app.emit("voice-transcription-start", EmptyPayload {});
                 if tx.send(audio).is_err() {
                     let _ = app.emit(
@@ -817,7 +882,7 @@ fn emit_audio_segment(app: AppHandle, audio: Vec<f32>) {
         audio.len() as f64 / TARGET_SAMPLE_RATE as f64
     );
     log::info!("{}", tx_msg);
-    diag_log(&tx_msg);
+    diag_log(&app, &tx_msg);
 
     let mut raw_bytes = Vec::with_capacity(audio.len() * std::mem::size_of::<f32>());
     for sample in audio {
