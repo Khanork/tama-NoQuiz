@@ -123,6 +123,7 @@ pub struct TTSProcessState {
     voicevox_process: Mutex<Option<ManagedProcess>>,
     sbv2_process: Mutex<Option<ManagedProcess>>,
     voicevox_downloading: AtomicBool,
+    voicevox_download_cancelled: AtomicBool,
     sbv2_env_cache: Mutex<Option<CachedSbv2Env>>,
 }
 
@@ -132,6 +133,7 @@ impl TTSProcessState {
             voicevox_process: Mutex::new(None),
             sbv2_process: Mutex::new(None),
             voicevox_downloading: AtomicBool::new(false),
+            voicevox_download_cancelled: AtomicBool::new(false),
             sbv2_env_cache: Mutex::new(None),
         }
     }
@@ -1030,10 +1032,48 @@ pub async fn stop_voicevox(
     Ok(())
 }
 
+/// Official SHA-256 digests for VOICEVOX Engine `0.25.1` `.7z.001` archives,
+/// sourced from the GitHub Releases API `digest` field on `VOICEVOX/voicevox_engine`
+/// release tag `0.25.1` (and independently cross-checked on `linux-cpu-x64`).
+/// Returns `None` for any platform/release whose digest has not been verified so
+/// the downloader refuses silent unverified downloads and alerts the user.
+fn expected_voicevox_sha256(engine_dir: &str) -> Option<&'static str> {
+    if VOICEVOX_VERSION != "0.25.1" {
+        return None;
+    }
+    match engine_dir {
+        "linux-cpu-x64" => {
+            Some("68751f580e02f8e07f2d3beee32270e3bbb920e13d8ed2d8086fa751a637101f")
+        }
+        "linux-cpu-arm64" => {
+            Some("5667db38502c0b358d1004d82440959cca929314dc091d5b7f0223c1fd636b52")
+        }
+        "macos-arm64" => {
+            Some("696001089f108544945d548faeaa78651b4b2c6e58ce02ba930351cd99f8f15c")
+        }
+        "windows-cpu" => {
+            Some("00ca20faca2e8e5adadfb2ea76ecfb0e6133385f1db1440e334a57925a9ec56a")
+        }
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub fn cancel_voicevox_download(state: State<'_, TTSProcessState>) -> Result<(), String> {
+    if state.voicevox_downloading.load(Ordering::Relaxed) {
+        state
+            .voicevox_download_cancelled
+            .store(true, Ordering::SeqCst);
+        log::info!("Requested cancellation of VOICEVOX download");
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn download_voicevox(
     app: AppHandle,
     state: State<'_, TTSProcessState>,
+    allow_unverified: Option<bool>,
 ) -> Result<(), String> {
     if find_voicevox_path(&app).is_some() {
         return Ok(());
@@ -1047,23 +1087,52 @@ pub async fn download_voicevox(
         return Err("Download already in progress".to_string());
     }
 
-    let result = download_voicevox_inner(&app).await;
+    state
+        .voicevox_download_cancelled
+        .store(false, Ordering::SeqCst);
+    let result =
+        download_voicevox_inner(&app, &state, allow_unverified.unwrap_or(false)).await;
     state.voicevox_downloading.store(false, Ordering::Relaxed);
+    state
+        .voicevox_download_cancelled
+        .store(false, Ordering::SeqCst);
+
+    if let Err(ref err) = result {
+        let is_cancel = err.eq_ignore_ascii_case("Download cancelled");
+        let _ = app.emit(
+            "voicevox-download-progress",
+            VoicevoxDownloadState {
+                in_progress: false,
+                status: if is_cancel {
+                    "cancelled".to_string()
+                } else {
+                    "error".to_string()
+                },
+                error: if is_cancel { None } else { Some(err.clone()) },
+                ..Default::default()
+            },
+        );
+    }
+
     result
 }
 
-async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
-    use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-
+async fn download_voicevox_inner(
+    app: &AppHandle,
+    state: &TTSProcessState,
+    allow_unverified: bool,
+) -> Result<(), String> {
     let engine_dir = get_engine_dir_name();
     if engine_dir == "unknown" {
         return Err(format!("Unsupported platform: {}", get_platform_key()));
     }
 
-    let seven_zip = find_7z().ok_or(
-        "7z is not installed. Install with: brew install p7zip (macOS), winget install 7zip.7zip (Windows), or apt install p7zip-full (Linux)",
-    )?;
+    let expected_sha256 = expected_voicevox_sha256(engine_dir);
+    if expected_sha256.is_none() && !allow_unverified {
+        return Err(format!(
+            "UNVERIFIED_SHA256: No verified SHA-256 checksum is pinned for VOICEVOX {VOICEVOX_VERSION} ({engine_dir}). Confirm explicitly to proceed without checksum verification."
+        ));
+    }
 
     let download_url = format!(
         "https://github.com/VOICEVOX/voicevox_engine/releases/download/{VOICEVOX_VERSION}/voicevox_engine-{engine_dir}-{VOICEVOX_VERSION}.7z.001"
@@ -1088,44 +1157,13 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
 
     log::info!("Downloading VOICEVOX from {download_url}");
 
-    let client = reqwest::Client::new();
-    let response = client
-        .get(&download_url)
-        .send()
-        .await
-        .map_err(|e| format!("Download failed: {e}"))?;
-
-    if !response.status().is_success() {
-        return Err(format!(
-            "Download failed with status: {}",
-            response.status()
-        ));
-    }
-
-    let total = response.content_length().unwrap_or(0);
-    let mut stream = response.bytes_stream();
-    let mut file = tokio::fs::File::create(&archive_path)
-        .await
-        .map_err(|e| format!("Failed to create file: {e}"))?;
-
-    let mut downloaded: u64 = 0;
-    let mut last_percent: u32 = 0;
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Stream error: {e}"))?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Write error: {e}"))?;
-        downloaded += chunk.len() as u64;
-
-        let percent = if total > 0 {
-            (downloaded as f64 / total as f64 * 100.0) as u32
-        } else {
-            0
-        };
-
-        if percent != last_percent {
-            last_percent = percent;
+    crate::downloads::download_verified_file(
+        &download_url,
+        &archive_path,
+        expected_sha256,
+        allow_unverified,
+        &state.voicevox_download_cancelled,
+        |downloaded, total, percent| {
             let _ = app.emit(
                 "voicevox-download-progress",
                 VoicevoxDownloadState {
@@ -1137,15 +1175,11 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
                     error: None,
                 },
             );
-        }
-    }
+        },
+    )
+    .await?;
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Flush error: {e}"))?;
-    drop(file);
-
-    // Extract with 7z
+    // Extract with pure-Rust sevenz-rust2 first; keep system 7z as explicit fallback.
     let _ = app.emit(
         "voicevox-download-progress",
         VoicevoxDownloadState {
@@ -1156,35 +1190,48 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
         },
     );
 
-    log::info!("Extracting VOICEVOX archive...");
+    log::info!("Extracting VOICEVOX archive with sevenz-rust2...");
 
     let dest_dir_clone = dest_dir.clone();
     let archive_clone = archive_path.clone();
-    let seven_zip_clone = seven_zip.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new(&seven_zip_clone);
-        cmd.args([
-            "x",
-            &archive_clone.to_string_lossy(),
-            &format!("-o{}", dest_dir_clone.to_string_lossy()),
-            "-y",
-        ]);
-        configure_background_command(&mut cmd);
-        let status = cmd
-            .output()
-            .map_err(|e| format!("7z extraction failed: {e}"))?;
+    let extract_result = tokio::task::spawn_blocking(move || {
+        match crate::downloads::extract_7z_file_safe(&archive_clone, &dest_dir_clone) {
+            Ok(()) => Ok(()),
+            Err(rust_err) => {
+                log::warn!(
+                    "sevenz-rust2 extraction failed ({rust_err}); attempting system 7z fallback"
+                );
+                let Some(seven_zip) = find_7z() else {
+                    return Err(format!(
+                        "Extraction failed ({rust_err}), and system 7z fallback is not installed."
+                    ));
+                };
+                let mut cmd = Command::new(&seven_zip);
+                cmd.args([
+                    "x",
+                    &archive_clone.to_string_lossy(),
+                    &format!("-o{}", dest_dir_clone.to_string_lossy()),
+                    "-y",
+                ]);
+                configure_background_command(&mut cmd);
+                let status = cmd
+                    .output()
+                    .map_err(|e| format!("7z fallback extraction failed: {e}"))?;
 
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr);
-            return Err(format!("7z extraction failed: {stderr}"));
+                if !status.status.success() {
+                    let stderr = String::from_utf8_lossy(&status.stderr);
+                    return Err(format!("7z fallback extraction failed: {stderr}"));
+                }
+                Ok(())
+            }
         }
-        Ok(())
     })
     .await
-    .map_err(|e| format!("Task error: {e}"))??;
+    .map_err(|e| format!("Task error: {e}"))?;
 
-    // Clean up archive
+    // Clean up archive even if extraction failed so 1.7 GiB is not left orphaned.
     let _ = tokio::fs::remove_file(&archive_path).await;
+    extract_result?;
 
     let _ = app.emit(
         "voicevox-download-progress",
@@ -1196,7 +1243,7 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
         },
     );
 
-    log::info!("VOICEVOX engine downloaded and extracted");
+    log::info!("VOICEVOX engine downloaded, verified, and extracted");
     Ok(())
 }
 
@@ -1444,5 +1491,16 @@ Active Connections
             read_cached_sbv2_env(&cache, t0 + Duration::from_secs(61), ttl, false),
             None
         );
+    }
+
+    #[test]
+    fn pinned_voicevox_sha256_covers_verified_platforms_and_rejects_unknown() {
+        for dir in ["linux-cpu-x64", "linux-cpu-arm64", "macos-arm64", "windows-cpu"] {
+            let hash = expected_voicevox_sha256(dir).expect("verified platform must pin sha256");
+            assert_eq!(hash.len(), 64);
+            assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_eq!(expected_voicevox_sha256("macos-x64"), None);
+        assert_eq!(expected_voicevox_sha256("unknown"), None);
     }
 }

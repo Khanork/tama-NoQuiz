@@ -1,4 +1,5 @@
 mod db;
+pub mod downloads;
 mod secrets;
 mod tts_manager;
 mod voice_session;
@@ -350,6 +351,7 @@ pub fn run() {
             whisper::list_whisper_models,
             whisper::set_whisper_model,
             whisper::load_whisper_model,
+            whisper::cancel_whisper_download,
             whisper::transcribe_audio,
             whisper::get_whisper_diagnostics,
             whisper::clear_whisper_diagnostics,
@@ -358,6 +360,7 @@ pub fn run() {
             tts_manager::start_voicevox,
             tts_manager::stop_voicevox,
             tts_manager::download_voicevox,
+            tts_manager::cancel_voicevox_download,
             tts_manager::sbv2_status,
             tts_manager::start_sbv2,
             tts_manager::stop_sbv2,

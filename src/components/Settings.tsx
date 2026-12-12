@@ -81,6 +81,7 @@ import {
   listWhisperModels,
   setWhisperModel,
   loadWhisperModel,
+  cancelWhisperDownload,
   deleteWhisperModel,
   clearStoredWhisperModelId,
   getWhisperDiagnostics,
@@ -518,12 +519,30 @@ export function Settings() {
       setMessage({ type: "success", text: t("settings.whisperDownloaded") });
       setTimeout(() => setMessage(null), 3000);
     } catch (err) {
-      console.error("Failed to download whisper model:", err);
-      setMessage({ type: "error", text: t("settings.whisperDownloadFailed") });
-      setTimeout(() => setMessage(null), 5000);
+      const errText = err instanceof Error ? err.message : String(err);
+      if (errText.toLowerCase().includes("cancelled")) {
+        setMessage({ type: "success", text: t("settings.whisperDownloadCancelled") });
+        setTimeout(() => setMessage(null), 3000);
+      } else {
+        console.error("Failed to download whisper model:", err);
+        setMessage({
+          type: "error",
+          text: `${t("settings.whisperDownloadFailed")}: ${errText}`,
+        });
+        setTimeout(() => setMessage(null), 6000);
+      }
     } finally {
       setWhisperDownloading(false);
       setWhisperProgress(null);
+      await refreshWhisperStatus();
+    }
+  };
+
+  const handleCancelWhisperDownload = async () => {
+    try {
+      await cancelWhisperDownload();
+    } catch (err) {
+      console.error("Failed to cancel whisper download:", err);
     }
   };
 
@@ -2155,21 +2174,29 @@ export function Settings() {
                             : t("settings.notDownloaded")}
                       </Badge>
                       <div className="ml-auto flex flex-wrap gap-2">
-                        {!whisperStatus.model_exists ? (
+                        {whisperDownloading ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={handleCancelWhisperDownload}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                        ) : !whisperStatus.model_exists ? (
                           <Button
                             size="sm"
                             onClick={handleDownloadWhisperModel}
-                            disabled={whisperDownloading || whisperSwitching}
+                            disabled={whisperSwitching}
                           >
-                            {whisperDownloading ? t("settings.downloading") : t("settings.downloadModel")}
+                            {t("settings.downloadModel")}
                           </Button>
                         ) : !whisperStatus.loaded ? (
                           <Button
                             size="sm"
                             onClick={handleDownloadWhisperModel}
-                            disabled={whisperDownloading || whisperSwitching}
+                            disabled={whisperSwitching}
                           >
-                            {whisperDownloading ? t("app.loading") : t("settings.loadModel")}
+                            {t("settings.loadModel")}
                           </Button>
                         ) : null}
                         {whisperStatus.model_exists && (

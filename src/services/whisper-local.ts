@@ -128,6 +128,10 @@ export async function loadWhisperModel(
   }
 }
 
+export async function cancelWhisperDownload(): Promise<void> {
+  await invoke("cancel_whisper_download");
+}
+
 export async function deleteWhisperModel(modelId?: WhisperModelId): Promise<void> {
   await invoke("delete_whisper_model", {
     modelId: modelId ?? null,

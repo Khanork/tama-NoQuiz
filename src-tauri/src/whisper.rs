@@ -21,6 +21,8 @@ pub struct WhisperModelSpec {
     pub label: &'static str,
     pub filename: &'static str,
     pub url: &'static str,
+    /// Official Git LFS SHA-256 digest from HuggingFace `ggerganov/whisper.cpp`.
+    pub sha256: &'static str,
     pub approx_size_mb: u32,
 }
 
@@ -30,6 +32,7 @@ pub const WHISPER_MODEL_CATALOG: &[WhisperModelSpec] = &[
         label: "Base (~142 MB)",
         filename: "ggml-base.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
         approx_size_mb: 142,
     },
     WhisperModelSpec {
@@ -37,6 +40,7 @@ pub const WHISPER_MODEL_CATALOG: &[WhisperModelSpec] = &[
         label: "Small Q5_1 (~182 MB)",
         filename: "ggml-small-q5_1.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         approx_size_mb: 182,
     },
     WhisperModelSpec {
@@ -44,6 +48,7 @@ pub const WHISPER_MODEL_CATALOG: &[WhisperModelSpec] = &[
         label: "Small (~466 MB)",
         filename: "ggml-small.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
         approx_size_mb: 466,
     },
     WhisperModelSpec {
@@ -51,6 +56,7 @@ pub const WHISPER_MODEL_CATALOG: &[WhisperModelSpec] = &[
         label: "Large v3 Turbo Q5_0 (~547 MB)",
         filename: "ggml-large-v3-turbo-q5_0.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         approx_size_mb: 547,
     },
 ];
@@ -80,6 +86,7 @@ pub struct WhisperModelState {
     engine: Arc<tokio::sync::Mutex<Option<LoadedWhisper>>>,
     loaded_meta: Mutex<Option<LoadedModelMeta>>,
     pub is_downloading: AtomicBool,
+    download_cancelled: AtomicBool,
     diagnostics: Mutex<VecDeque<WhisperDiagnosticEntry>>,
 }
 
@@ -89,6 +96,7 @@ impl WhisperModelState {
             engine: Arc::new(tokio::sync::Mutex::new(None)),
             loaded_meta: Mutex::new(None),
             is_downloading: AtomicBool::new(false),
+            download_cancelled: AtomicBool::new(false),
             diagnostics: Mutex::new(VecDeque::new()),
         }
     }
@@ -562,6 +570,15 @@ pub async fn load_whisper_model(
     Ok(())
 }
 
+#[tauri::command]
+pub fn cancel_whisper_download(state: State<'_, WhisperModelState>) -> Result<(), String> {
+    if state.is_downloading.load(Ordering::Relaxed) {
+        state.download_cancelled.store(true, Ordering::SeqCst);
+        log::info!("Requested cancellation of Whisper model download");
+    }
+    Ok(())
+}
+
 async fn download_model(
     app: &AppHandle,
     state: &WhisperModelState,
@@ -575,98 +592,45 @@ async fn download_model(
         return Err("Download already in progress".to_string());
     }
 
-    let result = download_model_inner(app, spec).await;
+    state.download_cancelled.store(false, Ordering::SeqCst);
+    let result = download_model_inner(app, state, spec).await;
     state.is_downloading.store(false, Ordering::Relaxed);
+    state.download_cancelled.store(false, Ordering::SeqCst);
     result
 }
 
 async fn download_model_inner(
     app: &AppHandle,
+    state: &WhisperModelState,
     spec: &WhisperModelSpec,
 ) -> Result<(), String> {
-    use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-
     let dir = models_dir(app)?;
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| format!("Failed to create models dir: {e}"))?;
-
     let dest = dir.join(spec.filename);
-    let partial = dir.join(format!("{}.partial", spec.filename));
-
     log::info!("Downloading whisper model '{}' from {}", spec.id, spec.url);
 
-    let client = reqwest::Client::new();
-    let response = client
-        .get(spec.url)
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {e}"))?;
-
-    if !response.status().is_success() {
-        return Err(format!(
-            "Download failed with status: {}",
-            response.status()
-        ));
-    }
-
-    let total = response.content_length().unwrap_or(0);
-    let mut stream = response.bytes_stream();
-    let mut file = tokio::fs::File::create(&partial)
-        .await
-        .map_err(|e| format!("Failed to create file: {e}"))?;
-
-    let mut downloaded: u64 = 0;
-    let mut last_emit_percent: u32 = 0;
-
-    let stream_res: Result<(), String> = async {
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("Download stream error: {e}"))?;
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| format!("Write error: {e}"))?;
-            downloaded += chunk.len() as u64;
-
-            let percent = if total > 0 {
-                (downloaded as f64 / total as f64 * 100.0) as u32
-            } else {
-                0
-            };
-
-            if percent != last_emit_percent {
-                last_emit_percent = percent;
-                let _ = app.emit(
-                    "whisper-download-progress",
-                    DownloadProgress {
-                        downloaded,
-                        total,
-                        percent,
-                        model_id: spec.id.to_string(),
-                    },
-                );
-            }
-        }
-        file.flush()
-            .await
-            .map_err(|e| format!("Flush error: {e}"))?;
-        Ok(())
-    }
-    .await;
-
-    if let Err(err) = stream_res {
-        drop(file);
-        let _ = tokio::fs::remove_file(&partial).await;
-        return Err(err);
-    }
-
-    drop(file);
-    tokio::fs::rename(&partial, &dest)
-        .await
-        .map_err(|e| format!("Failed to rename downloaded file: {e}"))?;
+    let model_id = spec.id.to_string();
+    let downloaded = crate::downloads::download_verified_file(
+        spec.url,
+        &dest,
+        Some(spec.sha256),
+        false,
+        &state.download_cancelled,
+        |downloaded, total, percent| {
+            let _ = app.emit(
+                "whisper-download-progress",
+                DownloadProgress {
+                    downloaded,
+                    total,
+                    percent,
+                    model_id: model_id.clone(),
+                },
+            );
+        },
+    )
+    .await?;
 
     log::info!(
-        "Whisper model '{}' downloaded: {} bytes",
+        "Whisper model '{}' downloaded and SHA-256 verified: {} bytes",
         spec.id,
         downloaded
     );
@@ -1144,6 +1108,14 @@ mod tests {
         assert!(find_model_spec("large-v3-turbo-q5_0").is_some());
         assert!(find_model_spec("nonexistent").is_none());
         assert_eq!(default_model_spec().id, "small");
+        for spec in WHISPER_MODEL_CATALOG {
+            assert_eq!(spec.sha256.len(), 64, "model {} must pin 64-char sha256", spec.id);
+            assert!(
+                spec.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                "model {} sha256 must be hex",
+                spec.id
+            );
+        }
     }
 
     #[test]

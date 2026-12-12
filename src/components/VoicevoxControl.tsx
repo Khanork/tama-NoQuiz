@@ -79,9 +79,12 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
     listen<DownloadState>("voicevox-download-progress", (event) => {
       if (disposed) return;
       setDownloadProgress(event.payload);
-      if (event.payload.status === "complete") {
+      if (event.payload.status === "complete" || event.payload.status === "cancelled") {
         setActionInProgress(null);
         setLoading(false);
+        if (event.payload.status === "cancelled") {
+          setDownloadProgress(null);
+        }
       }
       if (event.payload.error) {
         setError(event.payload.error);
@@ -104,19 +107,37 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
     };
   }, []);
 
-  const downloadVoicevox = async () => {
+  const downloadVoicevox = async (allowUnverified = false) => {
     setLoading(true);
     setError(null);
     setActionInProgress("downloading");
 
     try {
-      await invoke("download_voicevox");
+      await invoke("download_voicevox", { allowUnverified });
       await checkStatus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("UNVERIFIED_SHA256") && !allowUnverified) {
+        const proceed = window.confirm(t("voicevox.unverifiedHashConfirm"));
+        if (proceed) {
+          await downloadVoicevox(true);
+          return;
+        }
+        setError(t("voicevox.unverifiedHashAborted"));
+      } else if (!msg.toLowerCase().includes("cancelled")) {
+        setError(msg);
+      }
     } finally {
       setActionInProgress(null);
       setLoading(false);
+    }
+  };
+
+  const cancelDownloadVoicevox = async () => {
+    try {
+      await invoke("cancel_voicevox_download");
+    } catch (err) {
+      console.error("Failed to cancel VOICEVOX download:", err);
     }
   };
 
@@ -191,8 +212,14 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
             <Button variant="default" size="sm" onClick={startVoicevox} disabled={loading} className="h-7 text-xs">
               {actionInProgress === "starting" ? "..." : t("voicevox.start")}
             </Button>
-          ) : isDownloading ? null : status?.can_download ? (
-            <Button variant="default" size="sm" onClick={downloadVoicevox} disabled={loading} className="h-7 text-xs">
+          ) : isDownloading ? (
+            dlStatus === "downloading" ? (
+              <Button variant="outline" size="sm" onClick={cancelDownloadVoicevox} className="h-7 text-xs">
+                {t("common.cancel")}
+              </Button>
+            ) : null
+          ) : status?.can_download ? (
+            <Button variant="default" size="sm" onClick={() => void downloadVoicevox(false)} disabled={loading} className="h-7 text-xs">
               {t("voicevox.download")}
             </Button>
           ) : (
@@ -280,9 +307,16 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
               {actionInProgress === "starting" ? t("voicevox.starting") : t("voicevox.startEngine")}
             </Button>
           ) : isDownloading ? (
-            <Button disabled className="flex-1">{t("voicevox.downloading")}</Button>
+            <>
+              <Button disabled className="flex-1">{t("voicevox.downloading")}</Button>
+              {dlStatus === "downloading" && (
+                <Button variant="outline" onClick={cancelDownloadVoicevox}>
+                  {t("common.cancel")}
+                </Button>
+              )}
+            </>
           ) : status?.can_download ? (
-            <Button onClick={downloadVoicevox} disabled={loading} className="flex-1">
+            <Button onClick={() => void downloadVoicevox(false)} disabled={loading} className="flex-1">
               {t("voicevox.downloadEngineSize")}
             </Button>
           ) : (

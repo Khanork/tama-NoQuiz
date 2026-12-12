@@ -29,6 +29,8 @@ tokio = { version = "1", features = ["fs", "sync", "rt"] }
 reqwest = { version = "0.12", features = ["stream"] }
 futures-util = "0.3"
 base64 = "0.22"
+sha2 = "0.10.9"
+sevenz-rust2 = "0.28.0"
 cpal = "0.15"
 rubato = "0.16"
 vad-rs = { git = "https://github.com/cjpais/vad-rs", default-features = false }
