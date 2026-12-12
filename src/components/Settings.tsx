@@ -77,11 +77,15 @@ import {
 } from "@/services/voice-input";
 import {
   getWhisperModelStatus,
+  listWhisperModels,
+  setWhisperModel,
   loadWhisperModel,
   deleteWhisperModel,
+  clearStoredWhisperModelId,
   getWhisperDiagnostics,
   clearWhisperDiagnostics,
   type WhisperModelStatus,
+  type WhisperModelInfo,
   type DownloadProgress,
   type WhisperDiagnosticEntry,
 } from "@/services/whisper-local";
@@ -105,7 +109,7 @@ import {
   setFontScale,
 } from "@/services/display";
 import { setApiOnboardingDismissed } from "@/services/app-config";
-import type { JLPTLevel, ResponseLength, TaskModelRouting } from "@/types";
+import type { JLPTLevel, ResponseLength, TaskModelRouting, WhisperModelId } from "@/types";
 
 const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
   { value: "light", label: "Light" },
@@ -290,6 +294,8 @@ export function Settings() {
   const [voiceInputMode, setVoiceInputModeState] = useState<VoiceInputMode>(getVoiceInputMode());
   const [transcriptionEngine, setTranscriptionEngineState] = useState<TranscriptionEngine>(getTranscriptionEngine());
   const [whisperStatus, setWhisperStatus] = useState<WhisperModelStatus | null>(null);
+  const [whisperModels, setWhisperModels] = useState<WhisperModelInfo[]>([]);
+  const [whisperSwitching, setWhisperSwitching] = useState(false);
   const [whisperDownloading, setWhisperDownloading] = useState(false);
   const [whisperProgress, setWhisperProgress] = useState<DownloadProgress | null>(null);
   const [whisperDeleting, setWhisperDeleting] = useState(false);
@@ -425,11 +431,15 @@ export function Settings() {
     void refreshAvailableUpdate();
   }, [refreshAvailableUpdate]);
 
-  // Load Whisper model status
+  // Load Whisper model status and available models
   const refreshWhisperStatus = useCallback(async () => {
     try {
-      const status = await getWhisperModelStatus();
+      const [status, models] = await Promise.all([
+        getWhisperModelStatus(),
+        listWhisperModels().catch(() => [] as WhisperModelInfo[]),
+      ]);
       setWhisperStatus(status);
+      setWhisperModels(models);
     } catch (err) {
       console.error("Failed to get whisper status:", err);
     }
@@ -466,11 +476,33 @@ export function Settings() {
     setTimeout(() => setMessage(null), 3000);
   };
 
+  const handleSelectWhisperModel = async (modelId: WhisperModelId) => {
+    setWhisperSwitching(true);
+    try {
+      await setWhisperModel(modelId, true);
+      await refreshWhisperStatus();
+      setMessage({
+        type: "success",
+        text: t("settings.whisperModelSwitched", { model: modelId }),
+      });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      console.error("Failed to switch whisper model:", err);
+      setMessage({ type: "error", text: t("settings.whisperModelSwitchFailed") });
+      setTimeout(() => setMessage(null), 5000);
+    } finally {
+      setWhisperSwitching(false);
+    }
+  };
+
   const handleDownloadWhisperModel = async () => {
     setWhisperDownloading(true);
     setWhisperProgress(null);
     try {
-      await loadWhisperModel((progress) => setWhisperProgress(progress));
+      await loadWhisperModel(
+        (progress) => setWhisperProgress(progress),
+        whisperStatus?.selected_model_id
+      );
       await refreshWhisperStatus();
       setMessage({ type: "success", text: t("settings.whisperDownloaded") });
       setTimeout(() => setMessage(null), 3000);
@@ -488,7 +520,7 @@ export function Settings() {
     if (!window.confirm(t("settings.deleteWhisperConfirm"))) return;
     setWhisperDeleting(true);
     try {
-      await deleteWhisperModel();
+      await deleteWhisperModel(whisperStatus?.selected_model_id);
       await refreshWhisperStatus();
       setMessage({ type: "success", text: t("settings.whisperDeleted") });
       setTimeout(() => setMessage(null), 3000);
@@ -957,6 +989,7 @@ export function Settings() {
       clearLocalConfig();
       clearTaskModelRouting();
       clearModelCompatibilityPreferences();
+      clearStoredWhisperModelId();
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
       setLocalModelState(DEFAULT_LOCAL_MODEL);
       setLocalApiKeyState("");
@@ -2029,9 +2062,12 @@ export function Settings() {
             {transcriptionEngine === "local" ? (
               <div className="space-y-3">
                 {whisperStatus && (
-                  <div className="rounded-lg border p-3 space-y-2">
+                  <div className="rounded-lg border p-3 space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{t("settings.whisperModel")}</span>
+                      <Badge variant="neutral" className="text-xs">
+                        {t("settings.whisperBackend", { backend: whisperStatus.backend })}
+                      </Badge>
                       {whisperStatus.model_exists && whisperStatus.model_size_bytes > 0 && (
                         <span className="text-xs text-muted-foreground">
                           {t("settings.sizeMb", {
@@ -2049,14 +2085,18 @@ export function Settings() {
                         }
                         className="text-xs"
                       >
-                        {whisperStatus.loaded ? t("settings.loaded") : whisperStatus.model_exists ? t("settings.downloaded") : t("settings.notDownloaded")}
+                        {whisperStatus.loaded
+                          ? t("settings.loaded")
+                          : whisperStatus.model_exists
+                            ? t("settings.downloaded")
+                            : t("settings.notDownloaded")}
                       </Badge>
                       <div className="ml-auto flex flex-wrap gap-2">
                         {!whisperStatus.model_exists ? (
                           <Button
                             size="sm"
                             onClick={handleDownloadWhisperModel}
-                            disabled={whisperDownloading}
+                            disabled={whisperDownloading || whisperSwitching}
                           >
                             {whisperDownloading ? t("settings.downloading") : t("settings.downloadModel")}
                           </Button>
@@ -2064,7 +2104,7 @@ export function Settings() {
                           <Button
                             size="sm"
                             onClick={handleDownloadWhisperModel}
-                            disabled={whisperDownloading}
+                            disabled={whisperDownloading || whisperSwitching}
                           >
                             {whisperDownloading ? t("app.loading") : t("settings.loadModel")}
                           </Button>
@@ -2074,13 +2114,53 @@ export function Settings() {
                             size="sm"
                             variant="outline"
                             onClick={handleDeleteWhisperModel}
-                            disabled={whisperDeleting || whisperDownloading}
+                            disabled={whisperDeleting || whisperDownloading || whisperSwitching}
                           >
                             {whisperDeleting ? t("settings.deleting") : t("settings.deleteModel")}
                           </Button>
                         )}
                       </div>
                     </div>
+
+                    {whisperModels.length > 0 && (
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="whisper-model-select"
+                          className="block text-xs font-medium text-muted-foreground"
+                        >
+                          {t("settings.whisperModelSelect")}
+                        </label>
+                        <select
+                          id="whisper-model-select"
+                          className="w-full rounded-md border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+                          value={whisperStatus.selected_model_id}
+                          disabled={whisperDownloading || whisperDeleting || whisperSwitching}
+                          onChange={(e) =>
+                            void handleSelectWhisperModel(e.target.value as WhisperModelId)
+                          }
+                        >
+                          {whisperModels.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.label}
+                              {model.loaded
+                                ? ` — ${t("settings.loaded")}`
+                                : model.exists
+                                  ? ` — ${t("settings.downloaded")}`
+                                  : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-xs text-muted-foreground">
+                          {whisperStatus.selected_model_id === "base"
+                            ? t("settings.whisperModelHintBase")
+                            : whisperStatus.selected_model_id === "small-q5_1"
+                              ? t("settings.whisperModelHintSmallQ5")
+                              : whisperStatus.selected_model_id === "large-v3-turbo-q5_0"
+                                ? t("settings.whisperModelHintTurbo")
+                                : t("settings.whisperModelHintSmall")}
+                        </p>
+                      </div>
+                    )}
 
                     {whisperDownloading && whisperProgress && (
                       <div className="space-y-1">

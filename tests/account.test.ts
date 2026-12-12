@@ -70,6 +70,7 @@ describe("account.ts", () => {
     expect(validated.preferences.voiceInputMode).toBeUndefined();
     expect(validated.preferences.localToolsEnabled).toBeUndefined();
     expect(validated.preferences.taskModelRouting).toBeUndefined();
+    expect(validated.preferences.whisperModel).toBeUndefined();
   });
 
   it("accepts modern backups containing repetitions, voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
@@ -78,6 +79,7 @@ describe("account.ts", () => {
     Object.assign(modern.preferences, {
       voiceInputMode: "push-to-talk",
       localToolsEnabled: true,
+      whisperModel: "small-q5_1",
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
         quiz: { provider: "anthropic" },
@@ -88,6 +90,7 @@ describe("account.ts", () => {
     expect(validated.vocabulary[0].repetitions).toBe(3);
     expect(validated.preferences.voiceInputMode).toBe("push-to-talk");
     expect(validated.preferences.localToolsEnabled).toBe(true);
+    expect(validated.preferences.whisperModel).toBe("small-q5_1");
     expect(validated.preferences.taskModelRouting).toEqual({
       feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
       quiz: { provider: "anthropic" },
@@ -119,6 +122,10 @@ describe("account.ts", () => {
       taskModelRouting: { feedback: { provider: "invalid-provider" } },
     });
     expect(() => validateAccountBundle(badRoutingProvider)).toThrow(/missing required/i);
+
+    const badWhisperModel = makeLegacyBackupObject();
+    Object.assign(badWhisperModel.preferences, { whisperModel: "huge-v99" });
+    expect(() => validateAccountBundle(badWhisperModel)).toThrow(/missing required/i);
   });
 
   it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
@@ -144,6 +151,7 @@ describe("account.ts", () => {
       ttsSpeechRate: 1.2,
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
+      whisperModel: "base",
       voiceInputMode: "push-to-talk",
     });
 
@@ -168,13 +176,15 @@ describe("account.ts", () => {
       ttsSpeechRate: 1.2,
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
+      whisperModel: "base",
       voiceInputMode: "push-to-talk",
     });
 
-    // Restoring a legacy backup without localToolsEnabled / taskModelRouting resets them cleanly
+    // Restoring a legacy backup without localToolsEnabled / taskModelRouting / whisperModel resets them cleanly
     applyAccountPreferences(makeLegacyBackupObject().preferences as Parameters<typeof applyAccountPreferences>[0]);
     const afterLegacyRestore = getAccountPreferences();
     expect(afterLegacyRestore.localToolsEnabled).toBe(false);
     expect(afterLegacyRestore.taskModelRouting).toBeUndefined();
+    expect(afterLegacyRestore.whisperModel).toBe("small");
   });
 });

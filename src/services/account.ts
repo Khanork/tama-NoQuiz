@@ -52,6 +52,13 @@ import {
   setStoredVoiceId,
 } from "@/services/tts";
 import { getTranscriptionEngine, setTranscriptionEngine } from "@/services/transcription";
+import {
+  DEFAULT_WHISPER_MODEL_ID,
+  getStoredWhisperModelId,
+  isWhisperModelId,
+  setStoredWhisperModelId,
+  setWhisperModel,
+} from "@/services/whisper-local";
 import { getVoiceInputMode, setVoiceInputMode } from "@/services/voice-input";
 import type {
   AccountBundleV1,
@@ -363,6 +370,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.ttsSpeechRate === undefined || isNumber(value.ttsSpeechRate)) &&
     isString(value.sbv2BaseUrl) &&
     (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
+    (value.whisperModel === undefined || isWhisperModelId(value.whisperModel)) &&
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
       value.voiceInputMode === "push-to-talk")
@@ -432,6 +440,7 @@ export function getAccountPreferences(): AccountPreferences {
     ttsSpeechRate: getStoredSpeechRate(),
     sbv2BaseUrl: getSBV2BaseUrl(),
     transcriptionEngine: getTranscriptionEngine(),
+    whisperModel: getStoredWhisperModelId(),
     voiceInputMode: getVoiceInputMode(),
   };
 }
@@ -461,6 +470,11 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
 
   setSBV2BaseUrl(preferences.sbv2BaseUrl);
   setTranscriptionEngine(preferences.transcriptionEngine);
+  const targetWhisperModel = preferences.whisperModel ?? DEFAULT_WHISPER_MODEL_ID;
+  setStoredWhisperModelId(targetWhisperModel);
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void setWhisperModel(targetWhisperModel, true).catch(() => {});
+  }
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
   }

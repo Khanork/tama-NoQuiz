@@ -311,6 +311,8 @@ export interface TaskModelOverride {
 
 export type TaskModelRouting = Partial<Record<LLMTask, TaskModelOverride>>;
 
+export type WhisperModelId = "base" | "small-q5_1" | "small" | "large-v3-turbo-q5_0";
+
 export interface AccountPreferences {
   appLocale: AppLocale;
   apiOnboardingDismissed: boolean;
@@ -328,6 +330,7 @@ export interface AccountPreferences {
   ttsSpeechRate?: number;
   sbv2BaseUrl: string;
   transcriptionEngine: "local" | "openai";
+  whisperModel?: WhisperModelId;
   voiceInputMode?: "automatic" | "push-to-talk";
 }
 

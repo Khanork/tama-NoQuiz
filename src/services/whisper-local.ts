@@ -1,5 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { WhisperModelId } from "@/types";
+
+export const WHISPER_MODEL_IDS: readonly WhisperModelId[] = [
+  "base",
+  "small-q5_1",
+  "small",
+  "large-v3-turbo-q5_0",
+] as const;
+
+export const DEFAULT_WHISPER_MODEL_ID: WhisperModelId = "small";
+
+const WHISPER_MODEL_KEY = "tama_whisper_model";
+
+export function isWhisperModelId(value: unknown): value is WhisperModelId {
+  return (
+    typeof value === "string" &&
+    (WHISPER_MODEL_IDS as readonly string[]).includes(value)
+  );
+}
+
+export function getStoredWhisperModelId(): WhisperModelId {
+  const stored = localStorage.getItem(WHISPER_MODEL_KEY);
+  return isWhisperModelId(stored) ? stored : DEFAULT_WHISPER_MODEL_ID;
+}
+
+export function setStoredWhisperModelId(modelId: WhisperModelId): void {
+  localStorage.setItem(WHISPER_MODEL_KEY, modelId);
+}
+
+export function clearStoredWhisperModelId(): void {
+  localStorage.removeItem(WHISPER_MODEL_KEY);
+}
 
 export interface WhisperModelStatus {
   loaded: boolean;
@@ -7,12 +39,28 @@ export interface WhisperModelStatus {
   model_path: string;
   model_size_bytes: number;
   is_downloading: boolean;
+  selected_model_id: WhisperModelId;
+  loaded_model_id: WhisperModelId | null;
+  backend: string;
+  vulkan_compiled: boolean;
+}
+
+export interface WhisperModelInfo {
+  id: WhisperModelId;
+  label: string;
+  filename: string;
+  approx_size_mb: number;
+  exists: boolean;
+  size_bytes: number;
+  selected: boolean;
+  loaded: boolean;
 }
 
 export interface DownloadProgress {
   downloaded: number;
   total: number;
   percent: number;
+  model_id?: string;
 }
 
 export interface WhisperDiagnosticEntry {
@@ -28,11 +76,33 @@ export interface WhisperDiagnosticEntry {
 }
 
 export async function getWhisperModelStatus(): Promise<WhisperModelStatus> {
-  return invoke<WhisperModelStatus>("get_whisper_model_status");
+  const status = await invoke<WhisperModelStatus>("get_whisper_model_status");
+  if (isWhisperModelId(status.selected_model_id)) {
+    setStoredWhisperModelId(status.selected_model_id);
+  }
+  return status;
+}
+
+export async function listWhisperModels(): Promise<WhisperModelInfo[]> {
+  return invoke<WhisperModelInfo[]>("list_whisper_models");
+}
+
+export async function setWhisperModel(
+  modelId: WhisperModelId,
+  autoLoad: boolean = true
+): Promise<WhisperModelStatus> {
+  setStoredWhisperModelId(modelId);
+  const status = await invoke<WhisperModelStatus>("set_whisper_model", {
+    modelId,
+    autoLoad,
+  });
+  window.dispatchEvent(new Event("tama-config-changed"));
+  return status;
 }
 
 export async function loadWhisperModel(
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
+  modelId?: WhisperModelId
 ): Promise<void> {
   let unlisten: (() => void) | undefined;
 
@@ -46,15 +116,22 @@ export async function loadWhisperModel(
   }
 
   try {
-    await invoke("load_whisper_model");
+    await invoke("load_whisper_model", {
+      modelId: modelId ?? null,
+    });
+    if (modelId) {
+      setStoredWhisperModelId(modelId);
+    }
     window.dispatchEvent(new Event("tama-config-changed"));
   } finally {
     unlisten?.();
   }
 }
 
-export async function deleteWhisperModel(): Promise<void> {
-  await invoke("delete_whisper_model");
+export async function deleteWhisperModel(modelId?: WhisperModelId): Promise<void> {
+  await invoke("delete_whisper_model", {
+    modelId: modelId ?? null,
+  });
   window.dispatchEvent(new Event("tama-config-changed"));
 }
 
