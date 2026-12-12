@@ -24,6 +24,10 @@ import {
 } from "@/services/tools";
 import { formatLocalDate } from "@/services/local-date";
 import { extractJsonObject as extractRawJsonObject, parseLooseJsonObject } from "@/services/json-utils";
+import { SentenceStreamSplitter } from "@/lib/sentence-stream";
+import { consumeSSEStream, isAbortError } from "@/services/sse-parser";
+
+export { isAbortError };
 import {
   getLowestSupportedReasoningEffort,
   getOpenRouterModelCapabilities,
@@ -470,6 +474,17 @@ export interface OpenAICompatibleRequestOptions {
   responseSchema?: JsonSchemaRequest;
   requestKind?: RequestKind;
   temperature?: number;
+  signal?: AbortSignal;
+}
+
+export interface StreamMessageOptions {
+  task?: LLMTask;
+  maxTokens?: number;
+  temperature?: number;
+  requestKind?: RequestKind;
+  signal?: AbortSignal;
+  onDelta?: (delta: string, accumulated: string) => void;
+  onSentence?: (sentence: string) => void;
 }
 
 interface CompletionMetadata {
@@ -509,7 +524,13 @@ function anthropicToolsToOpenRouter(tools: ToolDefinition[]) {
 async function callAnthropic(
   systemPrompt: string,
   messages: AnthropicApiMessage[],
-  options?: { tools?: ToolDefinition[]; maxTokens?: number; temperature?: number; model?: string }
+  options?: {
+    tools?: ToolDefinition[];
+    maxTokens?: number;
+    temperature?: number;
+    model?: string;
+    signal?: AbortSignal;
+  }
 ): Promise<{ text: string; toolCalls: ToolCall[]; isToolUse: boolean; rawContent: ContentBlock[] }> {
   const apiKey = getApiKey();
   if (!apiKey) throw new ClaudeError("Anthropic API key not set");
@@ -535,8 +556,10 @@ async function callAnthropic(
           "anthropic-dangerous-direct-browser-access": "true",
         },
         body: JSON.stringify(body),
+        signal: options?.signal,
       });
     } catch (err) {
+      if (isAbortError(err) || options?.signal?.aborted) throw err;
       throw new ClaudeError(buildNetworkFailureMessage("Anthropic", err));
     }
 
@@ -567,6 +590,163 @@ async function callAnthropic(
   }
 
   throw new ClaudeError("Anthropic returned an invalid JSON response");
+}
+
+async function streamAnthropic(
+  systemPrompt: string,
+  messages: AnthropicApiMessage[],
+  options: {
+    tools?: ToolDefinition[];
+    maxTokens?: number;
+    temperature?: number;
+    model?: string;
+    signal?: AbortSignal;
+  },
+  onTextDelta: (delta: string) => void
+): Promise<{ text: string; toolCalls: ToolCall[]; isToolUse: boolean; rawContent: ContentBlock[] }> {
+  const apiKey = getApiKey();
+  if (!apiKey) throw new ClaudeError("Anthropic API key not set");
+
+  const body: Record<string, unknown> = {
+    model: options.model?.trim() || DEFAULT_ANTHROPIC_MODEL,
+    max_tokens: options.maxTokens ?? 1024,
+    system: systemPrompt,
+    messages,
+    stream: true,
+  };
+  if (options.temperature !== undefined) body.temperature = options.temperature;
+  if (options.tools) body.tools = options.tools;
+
+  let response: Response;
+  try {
+    response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (isAbortError(err) || options.signal?.aborted) throw err;
+    throw new ClaudeError(buildNetworkFailureMessage("Anthropic", err));
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error("Anthropic API error:", errorText);
+    throw new ClaudeError(buildApiFailureMessage("Anthropic", response, errorText), response.status);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!response.body || contentType.includes("application/json")) {
+    const data = JSON.parse(await response.text()) as AnthropicResponse;
+    const text = extractText(data.content);
+    if (text) onTextDelta(text);
+    return {
+      text,
+      toolCalls: extractToolCalls(data.content),
+      isToolUse: data.stop_reason === "tool_use",
+      rawContent: data.content,
+    };
+  }
+
+  let accumulatedText = "";
+  let stopReason = "";
+  const blocks = new Map<
+    number,
+    | { type: "text"; text: string }
+    | { type: "tool_use"; id: string; name: string; inputJson: string }
+  >();
+
+  await consumeSSEStream(
+    response.body,
+    (ev) => {
+      if (!ev.data || ev.data === "[DONE]") return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const eventType = (typeof parsed.type === "string" ? parsed.type : ev.event) ?? "";
+      if (eventType === "content_block_start") {
+        const index = typeof parsed.index === "number" ? parsed.index : 0;
+        const block = parsed.content_block as Record<string, unknown> | undefined;
+        if (block?.type === "text") {
+          const initialText = typeof block.text === "string" ? block.text : "";
+          blocks.set(index, { type: "text", text: initialText });
+          if (initialText) {
+            accumulatedText += initialText;
+            onTextDelta(initialText);
+          }
+        } else if (block?.type === "tool_use") {
+          blocks.set(index, {
+            type: "tool_use",
+            id: typeof block.id === "string" ? block.id : `tool_${index}`,
+            name: typeof block.name === "string" ? block.name : "",
+            inputJson: "",
+          });
+        }
+      } else if (eventType === "content_block_delta") {
+        const index = typeof parsed.index === "number" ? parsed.index : 0;
+        const delta = parsed.delta as Record<string, unknown> | undefined;
+        const block = blocks.get(index);
+        if (delta?.type === "text_delta" && typeof delta.text === "string") {
+          if (block?.type === "text") {
+            block.text += delta.text;
+          }
+          accumulatedText += delta.text;
+          onTextDelta(delta.text);
+        } else if (
+          delta?.type === "input_json_delta" &&
+          typeof delta.partial_json === "string" &&
+          block?.type === "tool_use"
+        ) {
+          block.inputJson += delta.partial_json;
+        }
+      } else if (eventType === "message_delta") {
+        const delta = parsed.delta as Record<string, unknown> | undefined;
+        if (typeof delta?.stop_reason === "string") {
+          stopReason = delta.stop_reason;
+        }
+      } else if (eventType === "error") {
+        const errObj = parsed.error as Record<string, unknown> | undefined;
+        const msg =
+          typeof errObj?.message === "string"
+            ? errObj.message
+            : "Anthropic streaming error";
+        throw new ClaudeError(msg);
+      }
+    },
+    options.signal
+  );
+
+  const rawContent: ContentBlock[] = [];
+  const toolCalls: ToolCall[] = [];
+  const sortedIndices = Array.from(blocks.keys()).sort((a, b) => a - b);
+  for (const idx of sortedIndices) {
+    const b = blocks.get(idx);
+    if (!b) continue;
+    if (b.type === "text") {
+      rawContent.push({ type: "text", text: b.text });
+    } else {
+      const input = parseOpenRouterToolArguments(b.inputJson, b.name);
+      rawContent.push({ type: "tool_use", id: b.id, name: b.name, input });
+      toolCalls.push({ id: b.id, name: b.name, input });
+    }
+  }
+
+  return {
+    text: accumulatedText,
+    toolCalls,
+    isToolUse: stopReason === "tool_use" || toolCalls.length > 0,
+    rawContent,
+  };
 }
 
 interface OpenAICompatibleConfig {
@@ -684,8 +864,10 @@ async function callOpenAICompatible(
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        signal: options?.signal,
       });
     } catch (err) {
+      if (isAbortError(err) || options?.signal?.aborted) throw err;
       throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
     }
 
@@ -780,6 +962,249 @@ async function callOpenAICompatible(
   }
 
   throw new ClaudeError(`${config.label} returned an invalid JSON response`);
+}
+
+async function streamOpenAICompatible(
+  config: OpenAICompatibleConfig,
+  systemPrompt: string,
+  messages: OpenRouterMessage[],
+  options: OpenAICompatibleRequestOptions | undefined,
+  onTextDelta: (delta: string) => void
+): Promise<OpenAICompatibleResult> {
+  try {
+    const parsedUrl = new URL(config.url);
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new Error("Only HTTP and HTTPS endpoints are supported");
+    }
+  } catch (err) {
+    throw new ClaudeError(
+      `${config.label} endpoint is invalid: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  const automaticRecoveryEnabled = isAutomaticModelRecoveryEnabled();
+  const maxAttempts = automaticRecoveryEnabled ? MAX_AUTOMATIC_RECOVERY_RETRIES + 1 : 1;
+  const allMessages: OpenRouterMessage[] = [
+    { role: "system", content: systemPrompt },
+    ...messages,
+  ];
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+
+  let recoveryMode: RecoveryMode = "none";
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const body: Record<string, unknown> = {
+      ...buildOpenAICompatibleRequestBody(config, allMessages, options, recoveryMode),
+      stream: true,
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(config.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: options?.signal,
+      });
+    } catch (err) {
+      if (isAbortError(err) || options?.signal?.aborted) throw err;
+      throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      const canRetryWithoutOptionalParameters =
+        attempt + 1 < maxAttempts &&
+        (response.status === 400 || response.status === 422) &&
+        (Boolean(body.reasoning) ||
+          body.reasoning_effort !== undefined ||
+          body.temperature !== undefined ||
+          Boolean(body.response_format) ||
+          Boolean(body.tools));
+
+      if (canRetryWithoutOptionalParameters) {
+        recoveryMode = "parameter-fallback";
+        continue;
+      }
+
+      console.error(`${config.label} API error:`, errorText);
+      throw new ClaudeError(buildApiFailureMessage(config.label, response, errorText), response.status);
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!response.body || contentType.includes("application/json")) {
+      const data = JSON.parse(await response.text()) as OpenRouterResponse;
+      const choice = data.choices?.[0];
+      const text = choice?.message?.content?.trim() ?? "";
+      if (text) onTextDelta(text);
+      const toolCalls = (choice?.message?.tool_calls ?? []).map((tc) => ({
+        id: tc.id,
+        name: tc.function.name,
+        input: parseOpenRouterToolArguments(tc.function.arguments, tc.function.name),
+      }));
+      return {
+        text,
+        toolCalls,
+        isToolUse: choice?.finish_reason === "tool_calls" || toolCalls.length > 0,
+        rawMessage: {
+          role: "assistant",
+          content: choice?.message?.content ?? null,
+          tool_calls: choice?.message?.tool_calls,
+        },
+        metadata: {
+          provider: config.label,
+          requestedModel: config.model,
+          responseModel: data.model,
+          responseId: data.id,
+          finishReason: choice?.finish_reason ?? undefined,
+          completionTokens: data.usage?.completion_tokens,
+          reasoningPresent: false,
+          recoveryAttempted: attempt > 0,
+          compatibilityFallbackUsed: recoveryMode === "parameter-fallback",
+        },
+      };
+    }
+
+    let content = "";
+    let reasoningPresent = false;
+    let reasoningTokens: number | undefined;
+    let completionTokens: number | undefined;
+    let finishReason: string | undefined;
+    let responseModel: string | undefined;
+    let responseId: string | undefined;
+    const rawToolCallsByIndex = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
+
+    await consumeSSEStream(
+      response.body,
+      (ev) => {
+        if (!ev.data || ev.data === "[DONE]") return;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(ev.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (typeof parsed.id === "string") responseId = parsed.id;
+        if (typeof parsed.model === "string") responseModel = parsed.model;
+
+        const usage = parsed.usage as OpenRouterResponse["usage"] | undefined;
+        if (usage) {
+          if (typeof usage.completion_tokens === "number") {
+            completionTokens = usage.completion_tokens;
+          }
+          const rTok =
+            usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens;
+          if (typeof rTok === "number") {
+            reasoningTokens = rTok;
+            if (rTok > 0) reasoningPresent = true;
+          }
+        }
+
+        const choices = parsed.choices as
+          | Array<{
+              delta?: {
+                content?: string | null;
+                reasoning?: string | null;
+                reasoning_content?: string | null;
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+              finish_reason?: string | null;
+            }>
+          | undefined;
+        const choice = choices?.[0];
+        if (!choice) return;
+
+        if (typeof choice.finish_reason === "string") {
+          finishReason = choice.finish_reason;
+        }
+
+        const delta = choice.delta;
+        if (!delta) return;
+
+        if (delta.reasoning || delta.reasoning_content) {
+          reasoningPresent = true;
+        }
+
+        if (typeof delta.content === "string" && delta.content.length > 0) {
+          content += delta.content;
+          onTextDelta(delta.content);
+        }
+
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = typeof tc.index === "number" ? tc.index : 0;
+            const existing = rawToolCallsByIndex.get(idx) ?? {
+              id: `tool_${idx}`,
+              name: "",
+              arguments: "",
+            };
+            if (tc.id) existing.id = tc.id;
+            if (tc.function?.name) existing.name += tc.function.name;
+            if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+            rawToolCallsByIndex.set(idx, existing);
+          }
+        }
+      },
+      options?.signal
+    );
+
+    const sortedToolEntries = Array.from(rawToolCallsByIndex.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, entry]) => entry);
+    const openRouterToolCalls: OpenRouterToolCall[] | undefined =
+      sortedToolEntries.length > 0
+        ? sortedToolEntries.map((entry) => ({
+            id: entry.id,
+            type: "function",
+            function: { name: entry.name, arguments: entry.arguments },
+          }))
+        : undefined;
+    const toolCalls: ToolCall[] = sortedToolEntries.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      input: parseOpenRouterToolArguments(entry.arguments, entry.name),
+    }));
+
+    const trimmedContent = content.trim();
+    if (!trimmedContent && toolCalls.length === 0 && attempt + 1 < maxAttempts) {
+      recoveryMode = "empty-output";
+      continue;
+    }
+
+    return {
+      text: trimmedContent,
+      toolCalls,
+      isToolUse: finishReason === "tool_calls" || toolCalls.length > 0,
+      rawMessage: {
+        role: "assistant",
+        content: content || null,
+        tool_calls: openRouterToolCalls,
+      },
+      metadata: {
+        provider: config.label,
+        requestedModel: config.model,
+        responseModel,
+        responseId,
+        finishReason,
+        completionTokens,
+        reasoningTokens,
+        reasoningPresent,
+        recoveryAttempted: attempt > 0,
+        compatibilityFallbackUsed: recoveryMode === "parameter-fallback",
+      },
+    };
+  }
+
+  throw new ClaudeError(`${config.label} returned an invalid streaming response`);
 }
 
 export function buildOpenAICompatibleRequestBody(
@@ -985,6 +1410,50 @@ async function callLocalModel(
   );
 }
 
+async function resolveOpenAICompatibleConfig(
+  target: ResolvedTaskTarget
+): Promise<OpenAICompatibleConfig> {
+  if (target.provider === "local") {
+    return {
+      label: "Local model",
+      url: getLocalChatCompletionsUrl(),
+      model: target.model.trim() || getLocalModel(),
+      apiKey: getLocalApiKey(),
+    };
+  }
+
+  const apiKey = getOpenRouterApiKey();
+  if (!apiKey) throw new ClaudeError("OpenRouter API key not set");
+  const model = target.model.trim() || getOpenRouterModel();
+  let capabilities: OpenRouterModelCapabilities | undefined;
+  try {
+    capabilities = await getOpenRouterModelCapabilities(model);
+  } catch (err) {
+    console.warn(
+      "OpenRouter model capability lookup failed; using conservative compatibility defaults:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  return {
+    label: "OpenRouter",
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    model,
+    apiKey,
+    capabilities,
+  };
+}
+
+async function streamTargetOpenAICompatible(
+  target: ResolvedTaskTarget,
+  systemPrompt: string,
+  messages: OpenRouterMessage[],
+  options: OpenAICompatibleRequestOptions | undefined,
+  onTextDelta: (delta: string) => void
+): Promise<OpenAICompatibleResult> {
+  const config = await resolveOpenAICompatibleConfig(target);
+  return streamOpenAICompatible(config, systemPrompt, messages, options, onTextDelta);
+}
+
 function callTargetOpenAICompatible(
   target: ResolvedTaskTarget,
   systemPrompt: string,
@@ -1005,6 +1474,7 @@ async function callTaskSingleTurn(
     requestKind: RequestKind;
     temperature?: number;
     responseSchema?: JsonSchemaRequest;
+    signal?: AbortSignal;
     subject: string;
     emptyAnthropicError?: string;
   }
@@ -1022,6 +1492,7 @@ async function callTaskSingleTurn(
       requestKind: options.requestKind,
       temperature: effectiveTemperature,
       responseSchema: options.responseSchema,
+      signal: options.signal,
     });
     if (!result.text) throw buildNoFinalAnswerError(options.subject, result);
     return result.text;
@@ -1035,6 +1506,7 @@ async function callTaskSingleTurn(
     model: target.model,
     maxTokens: options.maxTokens,
     temperature: effectiveTemperature,
+    signal: options.signal,
   });
   if (!result.text) {
     throw new ClaudeError(options.emptyAnthropicError ?? "No text content in response");
@@ -1094,15 +1566,229 @@ export async function sendMessage(
     maxTokens?: number;
     temperature?: number;
     requestKind?: RequestKind;
+    signal?: AbortSignal;
   }
 ): Promise<string> {
   return callTaskSingleTurn(options?.task ?? "chat", systemPrompt, messages, {
     maxTokens: options?.maxTokens,
     requestKind: options?.requestKind ?? "conversation",
     temperature: options?.temperature,
+    signal: options?.signal,
     subject: "the conversation",
     emptyAnthropicError: "No text content in response",
   });
+}
+
+/**
+ * Stream a conversation response over SSE, emitting text deltas and complete
+ * Japanese sentences (split on 。！？!?) as soon as they arrive.
+ */
+export async function streamMessage(
+  messages: Message[],
+  systemPrompt: string,
+  options?: StreamMessageOptions
+): Promise<string> {
+  const task = options?.task ?? "chat";
+  const requestKind = options?.requestKind ?? "conversation";
+  const temperature = options?.temperature ?? TASK_TEMPERATURES[requestKind];
+  const target = resolveTaskTarget(task);
+
+  const splitter = new SentenceStreamSplitter();
+  let accumulated = "";
+  const handleDelta = (delta: string) => {
+    accumulated += delta;
+    options?.onDelta?.(delta, accumulated);
+    if (options?.onSentence) {
+      for (const sentence of splitter.push(delta)) {
+        options.onSentence(sentence);
+      }
+    }
+  };
+
+  if (target.provider !== "anthropic") {
+    let orMessages = toOpenRouterMessages(messages);
+    if (orMessages.length === 0) {
+      orMessages = [{ role: "user", content: "会話を始めてください。" }];
+    }
+    const result = await streamTargetOpenAICompatible(
+      target,
+      systemPrompt,
+      orMessages,
+      {
+        maxTokens: options?.maxTokens,
+        requestKind,
+        temperature,
+        signal: options?.signal,
+      },
+      handleDelta
+    );
+    if (!result.text) throw buildNoFinalAnswerError("the conversation", result);
+    if (options?.onSentence && !options.signal?.aborted) {
+      for (const sentence of splitter.flush()) {
+        options.onSentence(sentence);
+      }
+    }
+    return result.text;
+  }
+
+  let apiMessages = toAnthropicMessages(messages);
+  if (apiMessages.length === 0) {
+    apiMessages = [{ role: "user", content: "会話を始めてください。" }];
+  }
+  const result = await streamAnthropic(
+    systemPrompt,
+    apiMessages,
+    {
+      model: target.model,
+      maxTokens: options?.maxTokens,
+      temperature,
+      signal: options?.signal,
+    },
+    handleDelta
+  );
+  const finalText = result.text.trim();
+  if (!finalText) throw new ClaudeError("No text content in response");
+  if (options?.onSentence && !options.signal?.aborted) {
+    for (const sentence of splitter.flush()) {
+      options.onSentence(sentence);
+    }
+  }
+  return finalText;
+}
+
+/**
+ * Stream a conversation response with optional tool-use rounds.
+ * When tool calling is disabled for the target provider (default for local models),
+ * streams directly from token 1 and still tracks vocabulary usage afterwards.
+ */
+export async function streamMessageWithTools(
+  messages: Message[],
+  systemPrompt: string,
+  options?: StreamMessageOptions & {
+    tools?: ToolDefinition[];
+    trackVocabularyUsage?: boolean;
+  }
+): Promise<string> {
+  const tools = options?.tools ?? CONVERSATION_TOOLS;
+  const shouldTrackVocabulary = options?.trackVocabularyUsage ?? true;
+  const task = options?.task ?? "chat";
+  const target = resolveTaskTarget(task);
+
+  if (!shouldUseToolCalling(target.provider)) {
+    const response = await streamMessage(messages, systemPrompt, options);
+    if (shouldTrackVocabulary && !options?.signal?.aborted) {
+      await trackVocabularyUsage(response);
+    }
+    return response;
+  }
+
+  const splitter = new SentenceStreamSplitter();
+  let accumulated = "";
+  const handleDelta = (delta: string) => {
+    accumulated += delta;
+    options?.onDelta?.(delta, accumulated);
+    if (options?.onSentence) {
+      for (const sentence of splitter.push(delta)) {
+        options.onSentence(sentence);
+      }
+    }
+  };
+
+  if (target.provider !== "anthropic") {
+    let orMessages = toOpenRouterMessages(messages);
+    if (orMessages.length === 0) {
+      orMessages = [{ role: "user", content: "会話を始めてください。" }];
+    }
+
+    for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+      accumulated = "";
+      splitter.reset();
+      const result = await streamTargetOpenAICompatible(
+        target,
+        systemPrompt,
+        orMessages,
+        {
+          tools,
+          maxTokens: options?.maxTokens,
+          requestKind: options?.requestKind ?? "conversation",
+          temperature: options?.temperature ?? TASK_TEMPERATURES.conversation,
+          signal: options?.signal,
+        },
+        handleDelta
+      );
+
+      if (!result.isToolUse) {
+        if (!result.text) throw buildNoFinalAnswerError("the conversation", result);
+        if (options?.onSentence && !options.signal?.aborted) {
+          for (const sentence of splitter.flush()) {
+            options.onSentence(sentence);
+          }
+        }
+        if (shouldTrackVocabulary && !options?.signal?.aborted) {
+          await trackVocabularyUsage(result.text);
+        }
+        return result.text;
+      }
+
+      const toolResultMessages: OpenRouterMessage[] = [];
+      for (const tc of result.toolCalls) {
+        const toolResult = await executeTool(tc);
+        toolResultMessages.push({
+          role: "tool" as const,
+          content: toolResult.content,
+          tool_call_id: tc.id,
+        });
+      }
+      orMessages = [...orMessages, result.rawMessage, ...toolResultMessages];
+    }
+
+    throw new ClaudeError("Too many tool use rounds");
+  }
+
+  let apiMessages = toAnthropicMessages(messages);
+  if (apiMessages.length === 0) {
+    apiMessages = [{ role: "user", content: "会話を始めてください。" }];
+  }
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+    accumulated = "";
+    splitter.reset();
+    const result = await streamAnthropic(
+      systemPrompt,
+      apiMessages,
+      {
+        model: target.model,
+        tools,
+        maxTokens: options?.maxTokens,
+        temperature: options?.temperature ?? TASK_TEMPERATURES.conversation,
+        signal: options?.signal,
+      },
+      handleDelta
+    );
+
+    if (!result.isToolUse) {
+      const finalText = result.text.trim();
+      if (!finalText) throw new ClaudeError("No text content in response");
+      if (options?.onSentence && !options.signal?.aborted) {
+        for (const sentence of splitter.flush()) {
+          options.onSentence(sentence);
+        }
+      }
+      if (shouldTrackVocabulary && !options?.signal?.aborted) {
+        await trackVocabularyUsage(finalText);
+      }
+      return finalText;
+    }
+
+    const toolResults: ToolResult[] = await Promise.all(result.toolCalls.map(executeTool));
+    apiMessages = [
+      ...apiMessages,
+      { role: "assistant", content: result.rawContent },
+      { role: "user", content: toolResults },
+    ];
+  }
+
+  throw new ClaudeError("Too many tool use rounds");
 }
 
 /**
