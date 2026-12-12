@@ -110,6 +110,7 @@ import {
   setFontScale,
 } from "@/services/display";
 import { setApiOnboardingDismissed } from "@/services/app-config";
+import { isNonLoopbackHttpUrl } from "@/lib/url-safety";
 import type { JLPTLevel, ResponseLength, TaskModelRouting, WhisperModelId } from "@/types";
 
 const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
@@ -1677,11 +1678,18 @@ export function Settings() {
                   description={t("settings.localDescription")}
                   controlClassName="lg:min-w-[320px] lg:max-w-[420px]"
                   control={
-                    <Input
-                      placeholder="http://127.0.0.1:11434/v1"
-                      value={localBaseUrl}
-                      onChange={(e) => setLocalBaseUrlState(e.target.value)}
-                    />
+                    <div className="space-y-1.5">
+                      <Input
+                        placeholder="http://127.0.0.1:11434/v1"
+                        value={localBaseUrl}
+                        onChange={(e) => setLocalBaseUrlState(e.target.value)}
+                      />
+                      {isNonLoopbackHttpUrl(localBaseUrl) && (
+                        <p className="text-xs text-destructive">
+                          {t("settings.localNonLoopbackWarning")}
+                        </p>
+                      )}
+                    </div>
                   }
                 />
 

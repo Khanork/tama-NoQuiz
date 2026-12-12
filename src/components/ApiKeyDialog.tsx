@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { isNonLoopbackHttpUrl } from "@/lib/url-safety";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { getAppLocale } from "@/services/app-config";
 import {
@@ -290,6 +291,11 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
                   value={localBaseUrl}
                   onChange={(e) => { setLocalBaseUrlState(e.target.value); setError(null); }}
                 />
+                {isNonLoopbackHttpUrl(localBaseUrl) && (
+                  <p className="text-xs text-destructive">
+                    {t("settings.localNonLoopbackWarning")}
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   {t("api.localHelp")}
                 </p>
