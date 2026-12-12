@@ -85,10 +85,19 @@ const STORAGE_KEYS = {
 const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
 const DEFAULT_OPENROUTER_MODEL = "anthropic/claude-sonnet-4-6";
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
-export const DEFAULT_LOCAL_MODEL = "llama3.2";
+export const DEFAULT_LOCAL_MODEL = "gemma4:e2b";
 const MAX_TOOL_ROUNDS = 3;
 const MAX_INVALID_JSON_RETRIES = 1;
 const MAX_AUTOMATIC_RECOVERY_RETRIES = 1;
+
+export const TASK_TEMPERATURES = {
+  conversation: 0.7,
+  structured: 0,
+  translation: 0.2,
+  summary: 0.2,
+} as const;
+
+export type RequestKind = keyof typeof TASK_TEMPERATURES;
 
 function emitConfigChanged(): void {
   window.dispatchEvent(new Event("tama-config-changed"));
@@ -349,16 +358,17 @@ interface OpenRouterResponse {
   };
 }
 
-interface JsonSchemaRequest {
+export interface JsonSchemaRequest {
   name: string;
   schema: Record<string, unknown>;
 }
 
-interface OpenAICompatibleRequestOptions {
+export interface OpenAICompatibleRequestOptions {
   tools?: ToolDefinition[];
   maxTokens?: number;
   responseSchema?: JsonSchemaRequest;
-  requestKind?: "conversation" | "structured";
+  requestKind?: RequestKind;
+  temperature?: number;
 }
 
 interface CompletionMetadata {
@@ -398,7 +408,7 @@ function anthropicToolsToOpenRouter(tools: ToolDefinition[]) {
 async function callAnthropic(
   systemPrompt: string,
   messages: AnthropicApiMessage[],
-  options?: { tools?: ToolDefinition[]; maxTokens?: number }
+  options?: { tools?: ToolDefinition[]; maxTokens?: number; temperature?: number }
 ): Promise<{ text: string; toolCalls: ToolCall[]; isToolUse: boolean; rawContent: ContentBlock[] }> {
   const apiKey = getApiKey();
   if (!apiKey) throw new ClaudeError("Anthropic API key not set");
@@ -410,6 +420,7 @@ async function callAnthropic(
       system: systemPrompt,
       messages,
     };
+    if (options?.temperature !== undefined) body.temperature = options.temperature;
     if (options?.tools) body.tools = options.tools;
 
     let response: Response;
@@ -582,7 +593,11 @@ async function callOpenAICompatible(
       const canRetryWithoutOptionalParameters =
         attempt + 1 < maxAttempts &&
         (response.status === 400 || response.status === 422) &&
-        (Boolean(body.reasoning) || Boolean(body.response_format) || Boolean(body.tools));
+        (Boolean(body.reasoning) ||
+          body.reasoning_effort !== undefined ||
+          body.temperature !== undefined ||
+          Boolean(body.response_format) ||
+          Boolean(body.tools));
 
       if (canRetryWithoutOptionalParameters) {
         recoveryMode = "parameter-fallback";
@@ -666,7 +681,7 @@ async function callOpenAICompatible(
   throw new ClaudeError(`${config.label} returned an invalid JSON response`);
 }
 
-function buildOpenAICompatibleRequestBody(
+export function buildOpenAICompatibleRequestBody(
   config: OpenAICompatibleConfig,
   messages: OpenRouterMessage[],
   options: OpenAICompatibleRequestOptions | undefined,
@@ -694,6 +709,18 @@ function buildOpenAICompatibleRequestBody(
     return body;
   }
 
+  const resolvedTemperature =
+    options?.temperature ??
+    (options?.requestKind ? TASK_TEMPERATURES[options.requestKind] : TASK_TEMPERATURES.conversation);
+  const temperatureSupported =
+    config.label === "Local model" ||
+    !config.capabilities ||
+    config.capabilities.supportedParameters.length === 0 ||
+    supportsOpenRouterParameter(config.capabilities, "temperature");
+  if (resolvedTemperature !== undefined && temperatureSupported) {
+    body.temperature = resolvedTemperature;
+  }
+
   const toolsSupported =
     !config.capabilities || supportsOpenRouterParameter(config.capabilities, "tools");
   if (options?.tools && toolsSupported) {
@@ -701,6 +728,7 @@ function buildOpenAICompatibleRequestBody(
   }
 
   const supportsStructuredOutput =
+    config.label === "Local model" ||
     supportsOpenRouterParameter(config.capabilities, "structured_outputs") ||
     supportsOpenRouterParameter(config.capabilities, "response_format");
   if (options?.responseSchema && supportsStructuredOutput) {
@@ -717,15 +745,35 @@ function buildOpenAICompatibleRequestBody(
     }
   }
 
-  const reasoning = getReasoningRequest(config, options, recoveringFromEmptyOutput);
-  if (reasoning) {
-    body.reasoning = reasoning;
+  if (config.label === "Local model") {
+    const localEffort = getLocalReasoningEffort(recoveringFromEmptyOutput);
+    if (localEffort) {
+      body.reasoning_effort = localEffort;
+    }
+  } else {
+    const reasoning = getOpenRouterReasoningRequest(config, options, recoveringFromEmptyOutput);
+    if (reasoning) {
+      body.reasoning = reasoning;
+    }
   }
 
   return body;
 }
 
-function getReasoningRequest(
+function getLocalReasoningEffort(
+  recoveringFromEmptyOutput: boolean
+): ManualReasoningEffort | undefined {
+  if (recoveringFromEmptyOutput) {
+    return "none";
+  }
+
+  const preference = getReasoningPreference();
+  // Default to "none" in auto mode so hybrid thinking local models (e.g. Gemma 4, Qwen 3.5)
+  // respond quickly without leaking or burning tokens on thinking during voice chat or JSON.
+  return preference === "auto" ? "none" : preference;
+}
+
+function getOpenRouterReasoningRequest(
   config: OpenAICompatibleConfig,
   options: OpenAICompatibleRequestOptions | undefined,
   recoveringFromEmptyOutput: boolean
@@ -733,12 +781,7 @@ function getReasoningRequest(
   const preference = getReasoningPreference();
 
   if (recoveringFromEmptyOutput) {
-    // Do not introduce an unverified optional parameter during recovery. Local
-    // servers vary widely, and OpenRouter metadata may occasionally be
-    // unavailable. Increasing the output budget is still a safe retry in those
-    // cases.
     if (
-      config.label === "Local model" ||
       !config.capabilities ||
       !supportsOpenRouterParameter(config.capabilities, "reasoning")
     ) {
@@ -755,7 +798,6 @@ function getReasoningRequest(
 
   if (preference !== "auto") {
     const reasoningSupported =
-      config.label === "Local model" ||
       !config.capabilities ||
       supportsOpenRouterParameter(config.capabilities, "reasoning");
     if (!reasoningSupported) return undefined;
@@ -905,7 +947,9 @@ export async function sendMessage(
     if (orMessages.length === 0) {
       orMessages = [{ role: "user", content: "会話を始めてください。" }];
     }
-    const result = await callConfiguredOpenAICompatible(systemPrompt, orMessages);
+    const result = await callConfiguredOpenAICompatible(systemPrompt, orMessages, {
+      requestKind: "conversation",
+    });
     if (!result.text) throw buildNoFinalAnswerError("the conversation", result);
     return result.text;
   }
@@ -914,7 +958,9 @@ export async function sendMessage(
   if (apiMessages.length === 0) {
     apiMessages = [{ role: "user", content: "会話を始めてください。" }];
   }
-  const result = await callAnthropic(systemPrompt, apiMessages);
+  const result = await callAnthropic(systemPrompt, apiMessages, {
+    temperature: TASK_TEMPERATURES.conversation,
+  });
   if (!result.text) throw new ClaudeError("No text content in response");
   return result.text;
 }
@@ -952,6 +998,7 @@ async function sendMessageWithToolsAnthropic(
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const result = await callAnthropic(systemPrompt, apiMessages, {
       tools,
+      temperature: TASK_TEMPERATURES.conversation,
     });
 
     if (!result.isToolUse) {
@@ -987,6 +1034,7 @@ async function sendMessageWithToolsOR(
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const result = await callConfiguredOpenAICompatible(systemPrompt, orMessages, {
       tools,
+      requestKind: "conversation",
     });
 
     if (!result.isToolUse) {
@@ -1393,6 +1441,7 @@ Objectives: ${scenario.objectives.join(", ")}${customBlock}${personalContextBloc
     responseText = (
       await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
         maxTokens: 2400,
+        temperature: TASK_TEMPERATURES.structured,
       })
     ).text;
     if (!responseText) throw new ClaudeError("The AI returned no practice script text. Try again.");
@@ -1537,6 +1586,7 @@ Description: ${description.trim()}`;
     responseText = (
       await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
         maxTokens: 1400,
+        temperature: TASK_TEMPERATURES.structured,
       })
     ).text;
     if (!responseText) throw new ClaudeError("The AI returned no scenario draft text. Try again.");
@@ -1628,6 +1678,7 @@ ${JSON.stringify(request, null, 2)}`;
     responseText = (
       await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
         maxTokens: 1200,
+        temperature: TASK_TEMPERATURES.structured,
       })
     ).text;
     if (!responseText) throw new ClaudeError("The AI returned no study plan text. Try again.");
@@ -1702,16 +1753,20 @@ export async function translateJapaneseText(
   const provider = getLLMProvider();
 
   if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(systemPrompt, [
-      { role: "user", content: japaneseText },
-    ]);
+    const result = await callConfiguredOpenAICompatible(
+      systemPrompt,
+      [{ role: "user", content: japaneseText }],
+      { requestKind: "translation" }
+    );
     if (!result.text) throw buildNoFinalAnswerError("the translation", result);
     return result.text;
   }
 
-  const result = await callAnthropic(systemPrompt, [
-    { role: "user", content: japaneseText },
-  ]);
+  const result = await callAnthropic(
+    systemPrompt,
+    [{ role: "user", content: japaneseText }],
+    { temperature: TASK_TEMPERATURES.translation }
+  );
   if (!result.text) throw new ClaudeError("No text content in translation response");
   return result.text;
 }
@@ -1795,7 +1850,7 @@ Be encouraging but honest.`;
   const result = await callAnthropic(
     systemPrompt,
     [{ role: "user", content: userMessage }],
-    { maxTokens: 4096 }
+    { maxTokens: 4096, temperature: TASK_TEMPERATURES.structured }
   );
   if (!result.text) throw new ClaudeError("No text content in feedback response");
   return result.text;
@@ -1893,7 +1948,7 @@ Return ONLY the summary text, no headers or formatting. Keep it under 500 words.
     const result = await callConfiguredOpenAICompatible(
       systemPrompt,
       [{ role: "user", content: userMessage }],
-      { maxTokens: 1024 }
+      { maxTokens: 1024, requestKind: "summary" }
     );
     if (!result.text) throw buildNoFinalAnswerError("the conversation summary", result);
     return result.text;
@@ -1902,7 +1957,7 @@ Return ONLY the summary text, no headers or formatting. Keep it under 500 words.
   const result = await callAnthropic(
     systemPrompt,
     [{ role: "user", content: userMessage }],
-    { maxTokens: 1024 }
+    { maxTokens: 1024, temperature: TASK_TEMPERATURES.summary }
   );
   if (!result.text) throw new ClaudeError("Failed to generate summary");
   return result.text;
@@ -1936,7 +1991,7 @@ Return ONLY the summary text, no headers or markdown. Keep it under 500 words an
     const result = await callConfiguredOpenAICompatible(
       systemPrompt,
       [{ role: "user", content: userMessage }],
-      { maxTokens: 1024 }
+      { maxTokens: 1024, requestKind: "summary" }
     );
     if (!result.text) throw buildNoFinalAnswerError("the Sensei summary", result);
     return result.text;
@@ -1945,7 +2000,7 @@ Return ONLY the summary text, no headers or markdown. Keep it under 500 words an
   const result = await callAnthropic(
     systemPrompt,
     [{ role: "user", content: userMessage }],
-    { maxTokens: 1024 }
+    { maxTokens: 1024, temperature: TASK_TEMPERATURES.summary }
   );
   if (!result.text) throw new ClaudeError("Failed to generate Sensei summary");
   return result.text;
