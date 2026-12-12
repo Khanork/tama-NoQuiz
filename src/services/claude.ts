@@ -9,6 +9,7 @@ import type {
   StudyPlanTaskKind,
   StudyPlanTaskTarget,
   UserProfile,
+  VocabItem,
 } from "@/types";
 import {
   CONVERSATION_TOOLS,
@@ -80,6 +81,7 @@ const STORAGE_KEYS = {
   LOCAL_BASE_URL: "tama_local_llm_base_url",
   LOCAL_MODEL: "tama_local_llm_model",
   LOCAL_API_KEY: "tama_local_llm_api_key",
+  LOCAL_TOOLS_ENABLED: "tama_local_tools_enabled",
 } as const;
 
 const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
@@ -172,6 +174,23 @@ export function setLocalApiKey(key: string): void {
     localStorage.removeItem(STORAGE_KEYS.LOCAL_API_KEY);
   }
   emitConfigChanged();
+}
+export function isLocalToolsEnabled(): boolean {
+  return localStorage.getItem(STORAGE_KEYS.LOCAL_TOOLS_ENABLED) === "true";
+}
+export function setLocalToolsEnabled(enabled: boolean): void {
+  localStorage.setItem(STORAGE_KEYS.LOCAL_TOOLS_ENABLED, String(enabled));
+  emitConfigChanged();
+}
+export function clearLocalConfig(): void {
+  localStorage.removeItem(STORAGE_KEYS.LOCAL_BASE_URL);
+  localStorage.removeItem(STORAGE_KEYS.LOCAL_MODEL);
+  localStorage.removeItem(STORAGE_KEYS.LOCAL_API_KEY);
+  localStorage.removeItem(STORAGE_KEYS.LOCAL_TOOLS_ENABLED);
+  emitConfigChanged();
+}
+export function shouldUseToolCalling(provider: LLMProvider = getLLMProvider()): boolean {
+  return provider !== "local" || isLocalToolsEnabled();
 }
 
 /**
@@ -978,6 +997,13 @@ export async function sendMessageWithTools(
   const tools = options?.tools ?? CONVERSATION_TOOLS;
   const shouldTrackVocabulary = options?.trackVocabularyUsage ?? true;
   const provider = getLLMProvider();
+  if (!shouldUseToolCalling(provider)) {
+    const response = await sendMessage(messages, systemPrompt);
+    if (shouldTrackVocabulary) {
+      await trackVocabularyUsage(response);
+    }
+    return response;
+  }
   if (provider !== "anthropic") {
     return sendMessageWithToolsOR(messages, systemPrompt, tools, shouldTrackVocabulary);
   }
@@ -1124,6 +1150,38 @@ function buildPersonalContextBlock(context?: PersonalContext): string {
   return `\n\nSTUDENT PERSONAL CONTEXT (optional):\n${lines.join("\n")}\nUse this naturally when relevant, but do not force it every turn.`;
 }
 
+export type PromptVocabHint = Pick<VocabItem, "word" | "reading" | "meaning">;
+
+export interface ConversationPromptOptions {
+  useToolCalling?: boolean;
+  dueVocab?: PromptVocabHint[];
+}
+
+const MAX_INJECTED_DUE_VOCAB = 2;
+
+function buildDirectVocabInjectionBlock(dueVocab?: PromptVocabHint[]): string {
+  const hints = (dueVocab ?? [])
+    .filter((item) => item.word.trim().length > 0)
+    .slice(0, MAX_INJECTED_DUE_VOCAB);
+  if (hints.length === 0) {
+    return "";
+  }
+
+  const lines = hints.map((item) => {
+    const reading = item.reading.trim();
+    const meaning = item.meaning.trim();
+    const readingPart = reading && reading !== item.word.trim() ? ` (${reading})` : "";
+    const meaningPart = meaning ? ` — ${meaning}` : "";
+    return `- ${item.word.trim()}${readingPart}${meaningPart}`;
+  });
+
+  return `
+
+REVIEW VOCABULARY (optional):
+Try to naturally use 1-2 of these due words ONLY when the topic allows. Do not force them:
+${lines.join("\n")}`;
+}
+
 /**
  * Get system prompt for Japanese conversation practice based on JLPT level
  */
@@ -1131,7 +1189,8 @@ export function getConversationSystemPrompt(
   jlptLevel: string = "N5",
   autoAdjust: boolean = false,
   responseLength: ResponseLength = "natural",
-  includeFlashcardVocab: boolean = true
+  includeFlashcardVocab: boolean = true,
+  options?: ConversationPromptOptions
 ): string {
   const levelGuidelines = JLPT_GUIDELINES[jlptLevel] || JLPT_GUIDELINES.N5;
   const lengthRule = RESPONSE_LENGTH_INSTRUCTIONS[responseLength];
@@ -1140,14 +1199,17 @@ export function getConversationSystemPrompt(
     ? "\n\nNOTE: If the user demonstrates consistent competence, you may gradually introduce slightly more advanced vocabulary or grammar to challenge them."
     : "";
 
+  const useTools = options?.useToolCalling ?? shouldUseToolCalling();
   const toolsBlock = includeFlashcardVocab
-    ? `
+    ? useTools
+      ? `
 
 TOOLS:
 You have tools available to look up the student's profile and their SRS vocabulary.
 - At the START of a conversation (your first message), call get_due_vocabulary to check for review words, and optionally get_user_profile to adapt.
 - During conversation, try to naturally use 1-2 due vocabulary words when the topic allows. Don't force them — only use them when they fit naturally.
 - You do NOT need to call tools every turn. Use them once at the start and occasionally if the conversation shifts topics.`
+      : buildDirectVocabInjectionBlock(options?.dueVocab)
     : `
 
 FLASHCARD REVIEW:
@@ -1185,13 +1247,15 @@ export function buildScenarioPrompt(
   suffix: string = "Continue the conversation in character.",
   responseLength: ResponseLength = "natural",
   personalContext?: PersonalContext,
-  includeFlashcardVocab: boolean = true
+  includeFlashcardVocab: boolean = true,
+  options?: ConversationPromptOptions
 ): string {
   const basePrompt = getConversationSystemPrompt(
     jlptLevel,
     autoAdjust,
     responseLength,
-    includeFlashcardVocab
+    includeFlashcardVocab,
+    options
   );
   const personalContextBlock = buildPersonalContextBlock(personalContext);
 

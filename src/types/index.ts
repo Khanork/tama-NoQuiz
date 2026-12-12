@@ -307,6 +307,7 @@ export interface AccountPreferences {
   openRouterModel: string;
   localBaseUrl?: string;
   localModel?: string;
+  localToolsEnabled?: boolean;
   reasoningPreference?: ReasoningPreference;
   automaticModelRecovery?: boolean;
   displayMode: "light" | "dark" | "system";

@@ -1,7 +1,13 @@
 import { getAppLocale } from "@/services/app-config";
 import { emitDataChanged } from "@/services/app-events";
 import { formatLocalDate } from "@/services/local-date";
-import { getContextMessages, sendMessage, sendMessageWithTools, summarizeSenseiConversation } from "@/services/claude";
+import {
+  getContextMessages,
+  sendMessage,
+  sendMessageWithTools,
+  shouldUseToolCalling,
+  summarizeSenseiConversation,
+} from "@/services/claude";
 import { getActiveStudyPlan } from "@/services/study-plan";
 import { SENSEI_TOOLS } from "@/services/tools";
 import {
@@ -942,7 +948,9 @@ export async function sendSenseiUserMessage(
     getQuizzes(),
     getActiveStudyPlan(),
   ]);
-  const toolsEnabled = shouldEnableSenseiTools(trimmed, view, pendingThread.messages.slice(-6));
+  const toolsEnabled =
+    shouldUseToolCalling() &&
+    shouldEnableSenseiTools(trimmed, view, pendingThread.messages.slice(-6));
   const quizRequested = shouldCreateSenseiQuiz(trimmed);
   const accountSummary = buildAccountSummary({
     profile,

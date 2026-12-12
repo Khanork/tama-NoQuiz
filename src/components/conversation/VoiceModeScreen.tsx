@@ -32,8 +32,15 @@ import {
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
-import { buildScenarioPrompt, generateShadowScript, sendMessage, sendMessageWithTools } from "@/services/claude";
-import { getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
+import {
+  buildScenarioPrompt,
+  generateShadowScript,
+  sendMessage,
+  sendMessageWithTools,
+  shouldUseToolCalling,
+  type PromptVocabHint,
+} from "@/services/claude";
+import { getDueVocabulary, getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
 import type { Message, Scenario, ScenarioRunMode, SenseiViewContext, ShadowScript, UserProfile } from "@/types";
 import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw } from "lucide-react";
 
@@ -71,6 +78,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
   const messagesRef = useRef<Message[]>([]);
   const sessionEndedRef = useRef(false);
+  const sessionDueVocabRef = useRef<PromptVocabHint[] | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textComposerRef = useRef<HTMLFormElement>(null);
 
@@ -220,6 +228,18 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
       try {
         const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
+        const useToolCalling = shouldUseToolCalling();
+        let dueVocab: PromptVocabHint[] | undefined;
+        if (includeFlashcardVocab && !useToolCalling) {
+          if (sessionDueVocabRef.current === null) {
+            try {
+              sessionDueVocabRef.current = await getDueVocabulary(2);
+            } catch {
+              sessionDueVocabRef.current = [];
+            }
+          }
+          dueVocab = sessionDueVocabRef.current;
+        }
         const systemPrompt = buildScenarioPrompt(
           scenario,
           userProfile?.jlpt_level || "N5",
@@ -227,7 +247,8 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           "Continue the conversation in character.",
           userProfile?.response_length || "natural",
           { name: userProfile?.name, age: userProfile?.age, aboutYou: userProfile?.aboutYou },
-          includeFlashcardVocab
+          includeFlashcardVocab,
+          { useToolCalling, dueVocab }
         );
 
         const allMessages = [...messagesRef.current, userMessage];
@@ -405,6 +426,16 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
               })
             : undefined;
 
+        const useToolCalling = shouldUseToolCalling();
+        let dueVocab: PromptVocabHint[] | undefined;
+        if (includeFlashcardVocab && !useToolCalling) {
+          try {
+            sessionDueVocabRef.current = await getDueVocabulary(2);
+          } catch {
+            sessionDueVocabRef.current = [];
+          }
+          dueVocab = sessionDueVocabRef.current;
+        }
         const systemPrompt = buildScenarioPrompt(
           scenario,
           userProfile?.jlpt_level || "N5",
@@ -412,7 +443,8 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           "Start the conversation with a natural greeting in Japanese. Keep it simple and welcoming.",
           userProfile?.response_length || "natural",
           { name: userProfile?.name, age: userProfile?.age, aboutYou: userProfile?.aboutYou },
-          includeFlashcardVocab
+          includeFlashcardVocab,
+          { useToolCalling, dueVocab }
         );
 
         const response = includeFlashcardVocab

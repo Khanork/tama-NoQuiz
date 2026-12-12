@@ -14,6 +14,8 @@ import {
   setLocalBaseUrl,
   getLocalModel,
   setLocalModel,
+  isLocalToolsEnabled,
+  setLocalToolsEnabled,
 } from "@/services/claude";
 import {
   getReasoningPreference,
@@ -327,6 +329,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     isString(value.openRouterModel) &&
     (value.localBaseUrl === undefined || isString(value.localBaseUrl)) &&
     (value.localModel === undefined || isString(value.localModel)) &&
+    (value.localToolsEnabled === undefined || typeof value.localToolsEnabled === "boolean") &&
     (value.reasoningPreference === undefined ||
       value.reasoningPreference === "auto" ||
       value.reasoningPreference === "none" ||
@@ -400,6 +403,7 @@ export function getAccountPreferences(): AccountPreferences {
     openRouterModel: getOpenRouterModel(),
     localBaseUrl: getLocalBaseUrl(),
     localModel: getLocalModel(),
+    localToolsEnabled: isLocalToolsEnabled(),
     reasoningPreference: getReasoningPreference(),
     automaticModelRecovery: isAutomaticModelRecoveryEnabled(),
     displayMode: getDisplayMode(),
@@ -419,6 +423,9 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
   setOpenRouterModel(preferences.openRouterModel);
   if (preferences.localBaseUrl) setLocalBaseUrl(preferences.localBaseUrl);
   if (preferences.localModel) setLocalModel(preferences.localModel);
+  if (preferences.localToolsEnabled !== undefined) {
+    setLocalToolsEnabled(preferences.localToolsEnabled);
+  }
   setReasoningPreference(preferences.reasoningPreference ?? "auto");
   setAutomaticModelRecoveryEnabled(preferences.automaticModelRecovery ?? true);
   setDisplayMode(preferences.displayMode);
