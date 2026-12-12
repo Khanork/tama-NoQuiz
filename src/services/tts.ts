@@ -32,6 +32,18 @@ export interface TTSEngine {
 }
 
 export const TTS_SYNTHESIS_CONCURRENCY = 2;
+export const VOICEVOX_CPU_SYNTHESIS_CONCURRENCY = 1;
+
+/**
+ * Default concurrent synthesis requests per TTS engine.
+ * VOICEVOX CPU runs best at 1 in-flight synthesis request to avoid thread-pool
+ * contention across physical cores and wasted background CPU work on barge-in.
+ */
+export function getDefaultSynthesisConcurrency(engineType: TTSEngineType): number {
+  return engineType === "voicevox"
+    ? VOICEVOX_CPU_SYNTHESIS_CONCURRENCY
+    : TTS_SYNTHESIS_CONCURRENCY;
+}
 
 export interface TTSynthesisOptions {
   speechRate?: number;
@@ -479,9 +491,9 @@ export async function initializeTTS(engineType?: TTSEngineType): Promise<{
 
 /**
  * Create a streaming TTS playback session that accepts sentences incrementally
- * (e.g., from LLM SSE streaming), synthesizes with bounded concurrency (default 2),
- * plays back strictly in FIFO order, and supports instant cancellation via
- * AbortController or stopCurrentAudio().
+ * (e.g., from LLM SSE streaming), synthesizes with bounded concurrency
+ * (1 for VOICEVOX CPU, 2 for other engines by default), plays back strictly in
+ * FIFO order, and supports instant cancellation via AbortController or stopCurrentAudio().
  */
 export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker {
   const engine = getEngine();
@@ -489,7 +501,7 @@ export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker
   const speechRate = clampSpeechRate(options?.speechRate ?? getStoredSpeechRate());
   const maxConcurrency = Math.max(
     1,
-    Math.floor(options?.maxConcurrency ?? TTS_SYNTHESIS_CONCURRENCY)
+    Math.floor(options?.maxConcurrency ?? getDefaultSynthesisConcurrency(engine.type))
   );
   const playOpts = {
     onAmplitude: options?.onAmplitude,
@@ -696,7 +708,7 @@ export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker
 /**
  * Synthesize and play text using the active engine.
  * Long text is split into sentences and synthesized with bounded concurrency
- * (default 2) while playing back strictly in order.
+ * (1 for VOICEVOX CPU, 2 for other engines by default) while playing back strictly in order.
  */
 export async function speak(text: string, options?: SpeakOptions): Promise<void> {
   const cleaned = cleanTextForTTS(text);

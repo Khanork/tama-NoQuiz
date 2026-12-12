@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TTS_SYNTHESIS_CONCURRENCY,
+  VOICEVOX_CPU_SYNTHESIS_CONCURRENCY,
   clampSpeechRate,
   clearStoredVoiceId,
   createStreamingSpeaker,
   DEFAULT_SPEECH_RATE,
   DEFAULT_VOICEVOX_SPEAKER_NAME,
   DEFAULT_VOICEVOX_STYLE_NAME,
+  getDefaultSynthesisConcurrency,
   getEnglishVoiceDisplayName,
   getStoredEngineType,
   getStoredSpeechRate,
@@ -97,7 +99,7 @@ describe("tts.ts", () => {
     expect(getStoredVoiceId()).toBe("74");
   });
 
-  it("caps TTS synthesis concurrency to 2 and plays sentences in strict FIFO order", async () => {
+  it("defaults VOICEVOX CPU synthesis concurrency to 1 and plays sentences in strict FIFO order", async () => {
     installMockBrowserStorage();
     setStoredEngineType("voicevox");
     setStoredVoiceId("2");
@@ -136,7 +138,7 @@ describe("tts.ts", () => {
 
     let inFlight = 0;
     let maxInFlight = 0;
-    const delays = [35, 5, 25, 5, 10]; // sentence 2 resolves much faster than sentence 1
+    const delays = [20, 5, 15, 5];
     let idx = 0;
 
     const mockEngine: TTSEngine = {
@@ -156,23 +158,64 @@ describe("tts.ts", () => {
     };
     registerEngine(mockEngine);
 
+    expect(VOICEVOX_CPU_SYNTHESIS_CONCURRENCY).toBe(1);
+    expect(getDefaultSynthesisConcurrency("voicevox")).toBe(1);
+    expect(getDefaultSynthesisConcurrency("sbv2")).toBe(TTS_SYNTHESIS_CONCURRENCY);
+
     let firstAudioStarts = 0;
     const speaker = createStreamingSpeaker({
       onFirstAudioStart: () => {
         firstAudioStarts += 1;
       },
     });
-    expect(TTS_SYNTHESIS_CONCURRENCY).toBe(2);
 
-    ["一文目。", "二文目。", "三文目。", "四文目。", "五文目。"].forEach((s) =>
+    ["一文目。", "二文目。", "三文目。", "四文目。"].forEach((s) =>
       speaker.enqueue(s)
     );
     await speaker.finish();
 
-    expect(maxInFlight).toBe(2);
-    expect(playedOrder).toEqual([1, 2, 3, 4, 5]);
+    expect(maxInFlight).toBe(1);
+    expect(playedOrder).toEqual([1, 2, 3, 4]);
     expect(firstAudioStarts).toBe(1);
     expect(speaker.hasStartedSpeaking).toBe(true);
+
+    // Also verify explicit concurrency=2 (e.g. SBV2 default) caps at 2 and preserves FIFO order.
+    playedOrder.length = 0;
+    inFlight = 0;
+    maxInFlight = 0;
+    idx = 0;
+    const delaysC2 = [35, 5, 25, 5, 10];
+    registerEngine({
+      ...mockEngine,
+      synthesize: async (_text, _voiceId, options) => {
+        const myIndex = idx++;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        expect(options?.signal).toBeDefined();
+        await new Promise((r) => setTimeout(r, delaysC2[myIndex]));
+        inFlight -= 1;
+        return new Uint8Array([myIndex + 1]).buffer;
+      },
+    });
+
+    let c2FirstStarts = 0;
+    const speakerC2 = createStreamingSpeaker({
+      maxConcurrency: TTS_SYNTHESIS_CONCURRENCY,
+      onFirstAudioStart: () => {
+        c2FirstStarts += 1;
+      },
+    });
+    expect(TTS_SYNTHESIS_CONCURRENCY).toBe(2);
+
+    ["一文目。", "二文目。", "三文目。", "四文目。", "五文目。"].forEach((s) =>
+      speakerC2.enqueue(s)
+    );
+    await speakerC2.finish();
+
+    expect(maxInFlight).toBe(2);
+    expect(playedOrder).toEqual([1, 2, 3, 4, 5]);
+    expect(c2FirstStarts).toBe(1);
+    expect(speakerC2.hasStartedSpeaking).toBe(true);
   });
 
   it("aborts in-flight synthesis and skips remaining queued sentences when interrupted", async () => {
@@ -209,16 +252,16 @@ describe("tts.ts", () => {
     speaker.enqueue("三文目。");
     speaker.enqueue("四文目。");
 
-    // Only 2 requests should be in-flight due to concurrency cap
-    expect(startedTexts).toEqual(["一文目。", "二文目。"]);
+    // Only 1 request should be in-flight for VOICEVOX CPU default concurrency
+    expect(startedTexts).toEqual(["一文目。"]);
 
     externalAbort.abort();
     await speaker.finish();
 
-    expect(seenSignals).toHaveLength(2);
+    expect(seenSignals).toHaveLength(1);
     expect(seenSignals.every((s) => s.aborted)).toBe(true);
     // Remaining queued sentences must never be dispatched after abort
-    expect(startedTexts).toEqual(["一文目。", "二文目。"]);
+    expect(startedTexts).toEqual(["一文目。"]);
     stopCurrentAudio();
   });
 
