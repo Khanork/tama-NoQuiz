@@ -139,7 +139,10 @@ export const sbv2Engine: TTSEngine = {
       params.set("length", length.toFixed(2));
     }
 
-    const r = await fetch(directUrl(`/voice?${params.toString()}`), { method: "GET" });
+    const r = await fetch(directUrl(`/voice?${params.toString()}`), {
+      method: "GET",
+      signal: options?.signal,
+    });
     if (!r.ok) {
       throw new Error(`SBV2 synthesis failed (${r.status})`);
     }

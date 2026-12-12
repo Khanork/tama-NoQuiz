@@ -5,6 +5,8 @@
 
 import { voicevoxEngine } from "./tts-voicevox";
 import { sbv2Engine } from "./tts-sbv2";
+import { splitSentencesForTTS } from "@/lib/sentence-stream";
+import { isAbortError } from "@/services/sse-parser";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -29,8 +31,11 @@ export interface TTSEngine {
   ): Promise<ArrayBuffer>;
 }
 
+export const TTS_SYNTHESIS_CONCURRENCY = 2;
+
 export interface TTSynthesisOptions {
   speechRate?: number;
+  signal?: AbortSignal;
 }
 
 export interface SpeakOptions {
@@ -38,6 +43,16 @@ export interface SpeakOptions {
   speechRate?: number;
   onAmplitude?: (amplitude: number) => void;
   amplitudeSampleRate?: number;
+  signal?: AbortSignal;
+  maxConcurrency?: number;
+  onFirstAudioStart?: () => void;
+}
+
+export interface StreamingSpeaker {
+  enqueue(sentence: string): void;
+  finish(): Promise<void>;
+  abort(): void;
+  readonly hasStartedSpeaking: boolean;
 }
 
 interface PlayAudioOptions {
@@ -208,11 +223,17 @@ registerEngine(sbv2Engine);
 
 let sharedAudioContext: AudioContext | null = null;
 let currentSource: AudioBufferSourceNode | null = null;
+let activeAbortController: AbortController | null = null;
 let isCurrentlyPlaying = false;
 let cancelledToken = 0;
 
 function cancelActivePlayback(): number {
   cancelledToken += 1;
+
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
 
   if (currentSource && isCurrentlyPlaying) {
     try {
@@ -356,14 +377,10 @@ export function stripJapaneseReadingAnnotations(text: string): string {
   return text.replace(JAPANESE_READING_ANNOTATION_RE, "$1");
 }
 
-// ── Sentence splitting for pipelined playback ───────────
-
-function splitIntoSentences(text: string): string[] {
-  // Split on Japanese/standard sentence endings, keeping delimiters attached
-  const parts = text.split(/(?<=[。！？!?])\s*/);
-  return parts
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+function cleanTextForTTS(text: string): string {
+  return stripSpacesBetweenJapanese(
+    stripJapaneseReadingAnnotations(stripEmoji(text))
+  ).trim();
 }
 
 // ── Public API (delegates to active engine) ────────────
@@ -436,47 +453,238 @@ export async function initializeTTS(engineType?: TTSEngineType): Promise<{
 }
 
 /**
- * Synthesize and play text using the active engine.
- * Long text is split into sentences and pipelined: all sentences begin
- * synthesizing in parallel, but play back sequentially. This means the
- * first sentence is heard almost immediately while the rest are still
- * being generated.
+ * Create a streaming TTS playback session that accepts sentences incrementally
+ * (e.g., from LLM SSE streaming), synthesizes with bounded concurrency (default 2),
+ * plays back strictly in FIFO order, and supports instant cancellation via
+ * AbortController or stopCurrentAudio().
  */
-export async function speak(text: string, options?: SpeakOptions): Promise<void> {
+export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker {
   const engine = getEngine();
   const voiceId = options?.voiceId ?? getStoredVoiceId() ?? undefined;
   const speechRate = clampSpeechRate(options?.speechRate ?? getStoredSpeechRate());
+  const maxConcurrency = Math.max(
+    1,
+    Math.floor(options?.maxConcurrency ?? TTS_SYNTHESIS_CONCURRENCY)
+  );
   const playOpts = {
     onAmplitude: options?.onAmplitude,
     amplitudeSampleRate: options?.amplitudeSampleRate,
   };
+
   const interruptionToken = cancelActivePlayback();
+  const controller = new AbortController();
+  activeAbortController = controller;
 
-  text = stripSpacesBetweenJapanese(
-    stripJapaneseReadingAnnotations(stripEmoji(text))
-  );
-  if (!text) return;
-
-  const sentences = splitIntoSentences(text);
-  if (sentences.length <= 1) {
-    const audioData = await engine.synthesize(text, voiceId, { speechRate });
-    if (cancelledToken !== interruptionToken) return;
-    await playAudio(audioData, { ...playOpts, interruptionToken });
-    return;
+  interface PendingSynthItem {
+    text: string;
+    resolve: (audio: ArrayBuffer | null) => void;
+    reject: (err: unknown) => void;
   }
 
-  // Kick off all synthesis requests in parallel
-  const synthPromises = sentences.map((s) =>
-    engine.synthesize(s, voiceId, { speechRate })
-  );
+  const pendingSynth: PendingSynthItem[] = [];
+  const playQueue: Array<Promise<ArrayBuffer | null>> = [];
+  let inFlightSynth = 0;
+  let closed = false;
+  let aborted = false;
+  let startedSpeaking = false;
+  let firstError: unknown = null;
+  let wakeResolver: (() => void) | null = null;
 
-  // Play each segment in order as it becomes ready
-  for (const promise of synthPromises) {
-    if (cancelledToken !== interruptionToken) return;
-    const audioData = await promise;
-    if (cancelledToken !== interruptionToken) return;
-    await playAudio(audioData, { ...playOpts, interruptionToken });
+  const wakePlaybackLoop = () => {
+    if (wakeResolver) {
+      const resolve = wakeResolver;
+      wakeResolver = null;
+      resolve();
+    }
+  };
+
+  const waitForQueueActivity = (): Promise<void> =>
+    new Promise((resolve) => {
+      wakeResolver = resolve;
+    });
+
+  const drainPendingAsNull = () => {
+    while (pendingSynth.length > 0) {
+      const item = pendingSynth.shift();
+      item?.resolve(null);
+    }
+  };
+
+  const abortSession = () => {
+    if (aborted) return;
+    aborted = true;
+    closed = true;
+    drainPendingAsNull();
+    if (cancelledToken === interruptionToken) {
+      cancelActivePlayback();
+    } else {
+      controller.abort();
+    }
+    wakePlaybackLoop();
+  };
+
+  const onInternalAbort = () => {
+    if (!aborted) {
+      aborted = true;
+      closed = true;
+      drainPendingAsNull();
+      wakePlaybackLoop();
+    }
+  };
+  controller.signal.addEventListener("abort", onInternalAbort, { once: true });
+
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => abortSession();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      abortSession();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
   }
+
+  const pumpSynth = () => {
+    while (
+      !aborted &&
+      !controller.signal.aborted &&
+      cancelledToken === interruptionToken &&
+      inFlightSynth < maxConcurrency &&
+      pendingSynth.length > 0
+    ) {
+      const item = pendingSynth.shift()!;
+      inFlightSynth += 1;
+
+      engine
+        .synthesize(item.text, voiceId, {
+          speechRate,
+          signal: controller.signal,
+        })
+        .then((audio) => {
+          if (aborted || controller.signal.aborted || cancelledToken !== interruptionToken) {
+            item.resolve(null);
+          } else {
+            item.resolve(audio);
+          }
+        })
+        .catch((err) => {
+          if (
+            aborted ||
+            controller.signal.aborted ||
+            cancelledToken !== interruptionToken ||
+            isAbortError(err)
+          ) {
+            item.resolve(null);
+          } else {
+            item.reject(err);
+          }
+        })
+        .finally(() => {
+          inFlightSynth -= 1;
+          pumpSynth();
+        });
+    }
+  };
+
+  const playbackPromise = (async () => {
+    try {
+      while (true) {
+        if (aborted || controller.signal.aborted || cancelledToken !== interruptionToken) {
+          break;
+        }
+        if (playQueue.length === 0) {
+          if (closed) break;
+          await waitForQueueActivity();
+          continue;
+        }
+
+        const nextAudioPromise = playQueue.shift()!;
+        let audioData: ArrayBuffer | null;
+        try {
+          audioData = await nextAudioPromise;
+        } catch (err) {
+          if (!aborted && !controller.signal.aborted && !isAbortError(err)) {
+            firstError = err;
+            abortSession();
+          }
+          break;
+        }
+
+        if (
+          !audioData ||
+          aborted ||
+          controller.signal.aborted ||
+          cancelledToken !== interruptionToken
+        ) {
+          break;
+        }
+
+        if (!startedSpeaking) {
+          startedSpeaking = true;
+          options?.onFirstAudioStart?.();
+        }
+
+        await playAudio(audioData, { ...playOpts, interruptionToken });
+      }
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
+      controller.signal.removeEventListener("abort", onInternalAbort);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
+  })();
+
+  return {
+    enqueue(sentence: string) {
+      if (closed || aborted || cancelledToken !== interruptionToken) return;
+      const cleaned = cleanTextForTTS(sentence);
+      if (!cleaned) return;
+
+      const audioPromise = new Promise<ArrayBuffer | null>((resolve, reject) => {
+        pendingSynth.push({ text: cleaned, resolve, reject });
+      });
+      // Prevent unhandled rejection if playback aborts before awaiting later queued items.
+      audioPromise.catch(() => {});
+
+      playQueue.push(audioPromise);
+      pumpSynth();
+      wakePlaybackLoop();
+    },
+
+    async finish(): Promise<void> {
+      closed = true;
+      wakePlaybackLoop();
+      await playbackPromise;
+      if (firstError !== null) {
+        throw firstError;
+      }
+    },
+
+    abort: abortSession,
+
+    get hasStartedSpeaking(): boolean {
+      return startedSpeaking;
+    },
+  };
+}
+
+/**
+ * Synthesize and play text using the active engine.
+ * Long text is split into sentences and synthesized with bounded concurrency
+ * (default 2) while playing back strictly in order.
+ */
+export async function speak(text: string, options?: SpeakOptions): Promise<void> {
+  const cleaned = cleanTextForTTS(text);
+  if (!cleaned) return;
+
+  const sentences = splitSentencesForTTS(cleaned);
+  if (sentences.length === 0) return;
+
+  const speaker = createStreamingSpeaker(options);
+  for (const sentence of sentences) {
+    speaker.enqueue(sentence);
+  }
+  await speaker.finish();
 }
 
 /**
