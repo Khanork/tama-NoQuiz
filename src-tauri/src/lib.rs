@@ -342,6 +342,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             whisper::get_whisper_model_status,
+            whisper::list_whisper_models,
+            whisper::set_whisper_model,
             whisper::load_whisper_model,
             whisper::transcribe_audio,
             whisper::get_whisper_diagnostics,

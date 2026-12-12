@@ -34,6 +34,13 @@ rubato = "0.16"
 vad-rs = { git = "https://github.com/cjpais/vad-rs", default-features = false }
 tauri-plugin-dialog = "2"
 
+[features]
+default = []
+# Opt-in Vulkan GPU acceleration for local Whisper on Windows/Linux.
+# Disabled by default so standard builds do not require the Vulkan SDK and do
+# not contend with local LLMs for limited GPU VRAM (e.g. 4 GB laptops).
+vulkan = ["whisper-rs/vulkan"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.15", features = ["metal"] }
 

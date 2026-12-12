@@ -787,14 +787,8 @@ pub async fn start_voice_session(
 
     let require_whisper_loaded = require_whisper_loaded.unwrap_or(true);
     let recording_mode = recording_mode.unwrap_or_default();
-    if require_whisper_loaded {
-        let whisper_loaded = {
-            let lock = whisper_state.context.lock().map_err(|e| e.to_string())?;
-            lock.is_some()
-        };
-        if !whisper_loaded {
-            return Err("Whisper model not loaded. Load it first from Settings.".into());
-        }
+    if require_whisper_loaded && !whisper_state.is_loaded() {
+        return Err("Whisper model not loaded. Load it first from Settings.".into());
     }
 
     let vad_model_path = app
