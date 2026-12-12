@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, Mutex,
@@ -277,7 +278,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{downmix_samples, segment_has_enough_speech, RecordingMode};
+    use std::path::PathBuf;
+    use super::{downmix_samples, segment_has_enough_speech, vad_model_candidates, RecordingMode};
 
     #[test]
     fn converts_i16_mono_to_f32() {
@@ -312,6 +314,21 @@ mod tests {
             2,
             100
         ));
+    }
+
+    #[test]
+    fn vad_candidate_paths_include_resource_build_and_dev_ancestors() {
+        let primary = PathBuf::from("/app/target/debug/resources/silero_vad.onnx");
+        let exe = PathBuf::from("/app/src-tauri/target/debug/tama-desktop");
+        let candidates = vad_model_candidates(&primary, Some(&exe));
+
+        assert_eq!(candidates[0], primary);
+        assert!(candidates.contains(&PathBuf::from(
+            "/app/src-tauri/target/debug/build/resources/silero_vad.onnx"
+        )));
+        assert!(candidates.contains(&PathBuf::from(
+            "/app/src-tauri/resources/silero_vad.onnx"
+        )));
     }
 }
 
@@ -819,6 +836,46 @@ fn emit_audio_segment(app: AppHandle, audio: Vec<f32>) {
 
 // ── Tauri commands ──────────────────────────────────────────────────────────
 
+fn vad_model_candidates(primary: &Path, current_exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = vec![primary.to_path_buf()];
+
+    if let Some(exe_dir) = current_exe.and_then(Path::parent) {
+        // Cargo 1.100+ nests build-script OUT_DIR one level deeper, so tauri-build
+        // places dev resources under `<profile>/build/resources/` instead of `<profile>/resources/`.
+        candidates.push(exe_dir.join("build").join("resources").join("silero_vad.onnx"));
+
+        // Walk up to 4 ancestors from exe_dir (covers `src-tauri/target/<profile>/`
+        // and `src-tauri/target/<triple>/<profile>/`) without hardcoding dev paths.
+        for ancestor in exe_dir.ancestors().skip(1).take(4) {
+            candidates.push(ancestor.join("resources").join("silero_vad.onnx"));
+        }
+    }
+
+    candidates
+}
+
+fn resolve_vad_model_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let primary = app
+        .path()
+        .resolve(
+            "resources/silero_vad.onnx",
+            tauri::path::BaseDirectory::Resource,
+        )
+        .map_err(|e| format!("Failed to resolve VAD model path: {e}"))?;
+
+    let current_exe = std::env::current_exe().ok();
+    let candidates = vad_model_candidates(&primary, current_exe.as_deref());
+
+    if let Some(found) = candidates.into_iter().find(|path| path.exists()) {
+        return Ok(found);
+    }
+
+    Err(format!(
+        "Silero VAD model not found at {}",
+        primary.display()
+    ))
+}
+
 #[tauri::command]
 pub async fn start_voice_session(
     app: AppHandle,
@@ -844,20 +901,7 @@ pub async fn start_voice_session(
         return Err("Whisper model not loaded. Load it first from Settings.".into());
     }
 
-    let vad_model_path = app
-        .path()
-        .resolve(
-            "resources/silero_vad.onnx",
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| format!("Failed to resolve VAD model path: {e}"))?;
-
-    if !vad_model_path.exists() {
-        return Err(format!(
-            "Silero VAD model not found at {}",
-            vad_model_path.display()
-        ));
-    }
+    let vad_model_path = resolve_vad_model_path(&app)?;
 
     let vad_path_str = vad_model_path
         .to_str()
