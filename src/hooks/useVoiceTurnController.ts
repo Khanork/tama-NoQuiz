@@ -41,6 +41,8 @@ export interface UseVoiceTurnControllerOptions {
   active: boolean;
   voiceInputMode: VoiceInputMode;
   ttsAvailable: boolean;
+  /** Optional contextual Japanese prompt passed to Whisper to bias domain vocabulary. */
+  initialPrompt?: string;
   /**
    * Called once a settled learner transcript is ready to send to the LLM.
    * May push sentences incrementally via `ctx.speakSentence(...)` during streaming,
@@ -63,6 +65,7 @@ export function useVoiceTurnController({
   active,
   voiceInputMode,
   ttsAvailable,
+  initialPrompt,
   onSubmitTurn,
   onError,
 }: UseVoiceTurnControllerOptions) {
@@ -338,6 +341,7 @@ export function useVoiceTurnController({
     endPushToTalk,
   } = useVADRecorder({
     recordingMode: voiceInputMode,
+    initialPrompt,
     onSpeechStart: () => {
       voiceSpeechActiveRef.current = true;
       continuationElapsedRef.current = false;

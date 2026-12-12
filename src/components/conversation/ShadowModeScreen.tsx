@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
+import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { useI18n } from "@/i18n";
 import { translateJapaneseText } from "@/services/claude";
 import { buildShadowSessionSenseiViewContext } from "@/services/sensei-context";
@@ -104,6 +105,16 @@ export function ShadowModeScreen({
   const userTranslation = translations[userTranslationKey];
   const userTranslationError = translationErrors[userTranslationKey];
   const assistantLineLabel = currentPair?.assistant.speakerLabel?.trim() || t("shadow.otherSpeakerLine");
+  // Provide topic/focus vocabulary hints without leaking the exact expected learner
+  // line into Whisper's prompt so shadowing assessment stays honest.
+  const whisperInitialPrompt = useMemo(
+    () =>
+      buildWhisperInitialPrompt({
+        scenarioTitleJa: scenario.title_ja,
+        focusPhrases: script.focusPhrases,
+      }),
+    [scenario.title_ja, script.focusPhrases]
+  );
 
   const {
     isListening,
@@ -115,6 +126,7 @@ export function ShadowModeScreen({
     pause: pauseVAD,
     resume: resumeVAD,
   } = useVADRecorder({
+    initialPrompt: whisperInitialPrompt,
     onSpeechEnd: () => {
       if (phaseRef.current === "waiting") {
         setPhase("transcribing");
@@ -123,6 +135,13 @@ export function ShadowModeScreen({
     onTranscription: (text) => {
       const pair = pairs[currentPairIndexRef.current];
       if (!pair || (phaseRef.current !== "waiting" && phaseRef.current !== "transcribing")) {
+        return;
+      }
+
+      if (!text.trim()) {
+        if (phaseRef.current === "transcribing") {
+          setPhase("waiting");
+        }
         return;
       }
 

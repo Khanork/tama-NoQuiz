@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -14,6 +14,7 @@ import {
 } from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import { shouldSubmitOnEnter } from "@/lib/ime";
+import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
 import { buildOngoingChatSenseiViewContext } from "@/services/sensei-context";
 import {
@@ -296,6 +297,15 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     [sendAndRespond]
   );
 
+  const whisperInitialPrompt = useMemo(
+    () =>
+      buildWhisperInitialPrompt({
+        userName: userProfile?.name,
+        personaName: chat?.name,
+      }),
+    [chat?.name, userProfile?.name]
+  );
+
   const {
     conversationState: voiceConvState,
     amplitude,
@@ -313,6 +323,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     active: inputMode === "voice",
     voiceInputMode,
     ttsAvailable,
+    initialPrompt: whisperInitialPrompt,
     onSubmitTurn: handleVoiceSubmitTurn,
     onError: setError,
   });

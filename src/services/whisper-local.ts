@@ -81,11 +81,12 @@ function float32ToBase64(pcm: Float32Array): string {
  */
 export async function transcribeAudioLocal(
   pcm: Float32Array,
-  options: { language?: string } = {}
+  options: { language?: string; initialPrompt?: string } = {}
 ): Promise<string> {
   const audioBase64 = float32ToBase64(pcm);
   return invoke<string>("transcribe_audio", {
     audioBase64,
     language: options.language ?? "ja",
+    initialPrompt: options.initialPrompt ?? null,
   });
 }

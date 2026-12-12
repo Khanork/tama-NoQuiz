@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import { MessageBubble } from "@/components/conversation/MessageBubble";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { BrailleLoader } from "@/components/ui/braille-loader";
 import { shouldSubmitOnEnter } from "@/lib/ime";
+import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { localizeScenario } from "@/data/scenarios";
 import {
   useVoiceTurnController,
@@ -74,6 +75,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   const [error, setError] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [promptDueVocab, setPromptDueVocab] = useState<PromptVocabHint[]>([]);
   const [detailsExpanded, setDetailsExpanded] = useState(!scenario.isCustom);
   const [isLoading, setIsLoading] = useState(false);
   const [isShadowLoading, setIsShadowLoading] = useState(false);
@@ -92,6 +94,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => {
     getUserProfile().then(setUserProfile).catch(console.error);
+    getDueVocabulary(6).then(setPromptDueVocab).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -411,6 +414,17 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     [abortActiveTextTurn, sendAndRespond, ttsStatus.available]
   );
 
+  const whisperInitialPrompt = useMemo(
+    () =>
+      buildWhisperInitialPrompt({
+        userName: userProfile?.name,
+        scenarioTitleJa: scenario.title_ja,
+        dueVocab: promptDueVocab,
+        focusPhrases: shadowScript?.focusPhrases,
+      }),
+    [promptDueVocab, scenario.title_ja, shadowScript?.focusPhrases, userProfile?.name]
+  );
+
   const {
     conversationState,
     amplitude,
@@ -433,6 +447,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     active: inputMode === "voice" && started && runMode === "conversation",
     voiceInputMode,
     ttsAvailable: ttsStatus.available,
+    initialPrompt: whisperInitialPrompt,
     onSubmitTurn: handleVoiceSubmitTurn,
     onError: setError,
   });

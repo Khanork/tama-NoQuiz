@@ -31,6 +31,7 @@ export async function transcribeAudio(
       : await blobToFloat32PCM(audio);
     return transcribeAudioLocal(pcm, {
       language: options.language ?? "ja",
+      initialPrompt: options.prompt,
     });
   }
 
