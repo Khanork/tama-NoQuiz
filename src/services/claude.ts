@@ -1,5 +1,6 @@
 import type {
   AppLocale,
+  LLMTask,
   Message,
   OngoingChat,
   ResponseLength,
@@ -8,6 +9,8 @@ import type {
   StudyPlanSourceSignals,
   StudyPlanTaskKind,
   StudyPlanTaskTarget,
+  TaskModelOverride,
+  TaskModelRouting,
   UserProfile,
   VocabItem,
 } from "@/types";
@@ -82,10 +85,11 @@ const STORAGE_KEYS = {
   LOCAL_MODEL: "tama_local_llm_model",
   LOCAL_API_KEY: "tama_local_llm_api_key",
   LOCAL_TOOLS_ENABLED: "tama_local_tools_enabled",
+  TASK_MODEL_ROUTING: "tama_task_model_routing",
 } as const;
 
-const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
-const DEFAULT_OPENROUTER_MODEL = "anthropic/claude-sonnet-4-6";
+export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6";
+export const DEFAULT_OPENROUTER_MODEL = "anthropic/claude-sonnet-4-6";
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
 export const DEFAULT_LOCAL_MODEL = "gemma4:e2b";
 const MAX_TOOL_ROUNDS = 3;
@@ -193,14 +197,103 @@ export function shouldUseToolCalling(provider: LLMProvider = getLLMProvider()): 
   return provider !== "local" || isLocalToolsEnabled();
 }
 
+const VALID_LLM_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openrouter", "local"]);
+const VALID_LLM_TASKS: readonly LLMTask[] = ["chat", "feedback", "quiz", "sensei"];
+
+export function isProviderConfigured(provider: LLMProvider): boolean {
+  if (provider === "openrouter") return Boolean(getOpenRouterApiKey()?.trim());
+  if (provider === "local") return Boolean(getLocalBaseUrl() && getLocalModel());
+  return Boolean(getApiKey()?.trim());
+}
+
+export function getTaskModelRouting(): TaskModelRouting {
+  const raw = localStorage.getItem(STORAGE_KEYS.TASK_MODEL_ROUTING);
+  if (!raw) return {};
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    const sanitized: TaskModelRouting = {};
+
+    for (const task of VALID_LLM_TASKS) {
+      const entry = record[task];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const entryRec = entry as Record<string, unknown>;
+      if (typeof entryRec.provider !== "string" || !VALID_LLM_PROVIDERS.has(entryRec.provider)) {
+        continue;
+      }
+      const model =
+        typeof entryRec.model === "string" && entryRec.model.trim()
+          ? entryRec.model.trim()
+          : undefined;
+      sanitized[task] = model
+        ? { provider: entryRec.provider as LLMProvider, model }
+        : { provider: entryRec.provider as LLMProvider };
+    }
+
+    return sanitized;
+  } catch {
+    return {};
+  }
+}
+
+export function setTaskModelRouting(routing: TaskModelRouting): void {
+  const sanitized: TaskModelRouting = {};
+  for (const task of VALID_LLM_TASKS) {
+    const entry = routing[task];
+    if (!entry || !VALID_LLM_PROVIDERS.has(entry.provider)) continue;
+    const model = entry.model?.trim();
+    sanitized[task] = model ? { provider: entry.provider, model } : { provider: entry.provider };
+  }
+
+  if (Object.keys(sanitized).length === 0) {
+    localStorage.removeItem(STORAGE_KEYS.TASK_MODEL_ROUTING);
+  } else {
+    localStorage.setItem(STORAGE_KEYS.TASK_MODEL_ROUTING, JSON.stringify(sanitized));
+  }
+  emitConfigChanged();
+}
+
+export function setTaskModelOverride(task: LLMTask, override: TaskModelOverride | null): void {
+  const current = getTaskModelRouting();
+  if (!override) {
+    delete current[task];
+  } else {
+    current[task] = override;
+  }
+  setTaskModelRouting(current);
+}
+
+export function clearTaskModelRouting(): void {
+  localStorage.removeItem(STORAGE_KEYS.TASK_MODEL_ROUTING);
+  emitConfigChanged();
+}
+
+export interface ResolvedTaskTarget {
+  provider: LLMProvider;
+  model: string;
+}
+
+export function resolveTaskTarget(task: LLMTask): ResolvedTaskTarget {
+  const override = getTaskModelRouting()[task];
+  const provider = override?.provider ?? getLLMProvider();
+  const explicitModel = override?.model?.trim();
+
+  if (provider === "anthropic") {
+    return { provider, model: explicitModel || DEFAULT_ANTHROPIC_MODEL };
+  }
+  if (provider === "openrouter") {
+    return { provider, model: explicitModel || getOpenRouterModel() };
+  }
+  return { provider, model: explicitModel || getLocalModel() };
+}
+
 /**
  * Check if the active LLM provider has an API key configured.
  */
 export function hasApiKey(): boolean {
-  const provider = getLLMProvider();
-  if (provider === "openrouter") return getOpenRouterApiKey() !== null;
-  if (provider === "local") return Boolean(getLocalBaseUrl() && getLocalModel());
-  return getApiKey() !== null;
+  return isProviderConfigured(getLLMProvider());
 }
 
 // ── Error ────────────────────────────────────────────────────────
@@ -427,14 +520,14 @@ function anthropicToolsToOpenRouter(tools: ToolDefinition[]) {
 async function callAnthropic(
   systemPrompt: string,
   messages: AnthropicApiMessage[],
-  options?: { tools?: ToolDefinition[]; maxTokens?: number; temperature?: number }
+  options?: { tools?: ToolDefinition[]; maxTokens?: number; temperature?: number; model?: string }
 ): Promise<{ text: string; toolCalls: ToolCall[]; isToolUse: boolean; rawContent: ContentBlock[] }> {
   const apiKey = getApiKey();
   if (!apiKey) throw new ClaudeError("Anthropic API key not set");
 
   for (let attempt = 0; attempt <= MAX_INVALID_JSON_RETRIES; attempt += 1) {
     const body: Record<string, unknown> = {
-      model: DEFAULT_ANTHROPIC_MODEL,
+      model: options?.model?.trim() || DEFAULT_ANTHROPIC_MODEL,
       max_tokens: options?.maxTokens ?? 1024,
       system: systemPrompt,
       messages,
@@ -855,11 +948,12 @@ function getOpenRouterReasoningRequest(
 async function callOpenRouter(
   systemPrompt: string,
   messages: OpenRouterMessage[],
-  options?: OpenAICompatibleRequestOptions
+  options?: OpenAICompatibleRequestOptions,
+  modelOverride?: string
 ) {
   const apiKey = getOpenRouterApiKey();
   if (!apiKey) throw new ClaudeError("OpenRouter API key not set");
-  const model = getOpenRouterModel();
+  const model = modelOverride?.trim() || getOpenRouterModel();
   let capabilities: OpenRouterModelCapabilities | undefined;
   try {
     capabilities = await getOpenRouterModelCapabilities(model);
@@ -886,13 +980,14 @@ async function callOpenRouter(
 async function callLocalModel(
   systemPrompt: string,
   messages: OpenRouterMessage[],
-  options?: OpenAICompatibleRequestOptions
+  options?: OpenAICompatibleRequestOptions,
+  modelOverride?: string
 ) {
   return callOpenAICompatible(
     {
       label: "Local model",
       url: getLocalChatCompletionsUrl(),
-      model: getLocalModel(),
+      model: modelOverride?.trim() || getLocalModel(),
       apiKey: getLocalApiKey(),
     },
     systemPrompt,
@@ -901,14 +996,61 @@ async function callLocalModel(
   );
 }
 
-function callConfiguredOpenAICompatible(
+function callTargetOpenAICompatible(
+  target: ResolvedTaskTarget,
   systemPrompt: string,
   messages: OpenRouterMessage[],
   options?: OpenAICompatibleRequestOptions
 ) {
-  return getLLMProvider() === "local"
-    ? callLocalModel(systemPrompt, messages, options)
-    : callOpenRouter(systemPrompt, messages, options);
+  return target.provider === "local"
+    ? callLocalModel(systemPrompt, messages, options, target.model)
+    : callOpenRouter(systemPrompt, messages, options, target.model);
+}
+
+async function callTaskSingleTurn(
+  task: LLMTask,
+  systemPrompt: string,
+  messages: Message[],
+  options: {
+    maxTokens?: number;
+    requestKind: RequestKind;
+    temperature?: number;
+    responseSchema?: JsonSchemaRequest;
+    subject: string;
+    emptyAnthropicError?: string;
+  }
+): Promise<string> {
+  const target = resolveTaskTarget(task);
+  const effectiveTemperature = options.temperature ?? TASK_TEMPERATURES[options.requestKind];
+
+  if (target.provider !== "anthropic") {
+    let orMessages = toOpenRouterMessages(messages);
+    if (orMessages.length === 0) {
+      orMessages = [{ role: "user", content: "会話を始めてください。" }];
+    }
+    const result = await callTargetOpenAICompatible(target, systemPrompt, orMessages, {
+      maxTokens: options.maxTokens,
+      requestKind: options.requestKind,
+      temperature: effectiveTemperature,
+      responseSchema: options.responseSchema,
+    });
+    if (!result.text) throw buildNoFinalAnswerError(options.subject, result);
+    return result.text;
+  }
+
+  let apiMessages = toAnthropicMessages(messages);
+  if (apiMessages.length === 0) {
+    apiMessages = [{ role: "user", content: "会話を始めてください。" }];
+  }
+  const result = await callAnthropic(systemPrompt, apiMessages, {
+    model: target.model,
+    maxTokens: options.maxTokens,
+    temperature: effectiveTemperature,
+  });
+  if (!result.text) {
+    throw new ClaudeError(options.emptyAnthropicError ?? "No text content in response");
+  }
+  return result.text;
 }
 
 function buildNoFinalAnswerError(
@@ -957,31 +1099,46 @@ function toOpenRouterMessages(messages: Message[]): OpenRouterMessage[] {
  */
 export async function sendMessage(
   messages: Message[],
-  systemPrompt: string
+  systemPrompt: string,
+  options?: {
+    task?: LLMTask;
+    maxTokens?: number;
+    temperature?: number;
+    requestKind?: RequestKind;
+  }
 ): Promise<string> {
-  const provider = getLLMProvider();
-
-  if (provider !== "anthropic") {
-    let orMessages = toOpenRouterMessages(messages);
-    if (orMessages.length === 0) {
-      orMessages = [{ role: "user", content: "会話を始めてください。" }];
-    }
-    const result = await callConfiguredOpenAICompatible(systemPrompt, orMessages, {
-      requestKind: "conversation",
-    });
-    if (!result.text) throw buildNoFinalAnswerError("the conversation", result);
-    return result.text;
-  }
-
-  let apiMessages = toAnthropicMessages(messages);
-  if (apiMessages.length === 0) {
-    apiMessages = [{ role: "user", content: "会話を始めてください。" }];
-  }
-  const result = await callAnthropic(systemPrompt, apiMessages, {
-    temperature: TASK_TEMPERATURES.conversation,
+  return callTaskSingleTurn(options?.task ?? "chat", systemPrompt, messages, {
+    maxTokens: options?.maxTokens,
+    requestKind: options?.requestKind ?? "conversation",
+    temperature: options?.temperature,
+    subject: "the conversation",
+    emptyAnthropicError: "No text content in response",
   });
-  if (!result.text) throw new ClaudeError("No text content in response");
-  return result.text;
+}
+
+/**
+ * Send a structured JSON message with strict schema enforcement (when supported)
+ * and task-based model routing.
+ */
+export async function sendStructuredMessage(
+  messages: Message[],
+  systemPrompt: string,
+  options: {
+    task: LLMTask;
+    responseSchema: JsonSchemaRequest;
+    maxTokens?: number;
+    temperature?: number;
+    subject?: string;
+  }
+): Promise<string> {
+  return callTaskSingleTurn(options.task, systemPrompt, messages, {
+    maxTokens: options.maxTokens ?? 2400,
+    requestKind: "structured",
+    temperature: options.temperature ?? TASK_TEMPERATURES.structured,
+    responseSchema: options.responseSchema,
+    subject: options.subject ?? "the structured response",
+    emptyAnthropicError: "The AI returned no structured response text. Try again.",
+  });
 }
 
 /**
@@ -992,25 +1149,27 @@ export async function sendMessage(
 export async function sendMessageWithTools(
   messages: Message[],
   systemPrompt: string,
-  options?: { tools?: ToolDefinition[]; trackVocabularyUsage?: boolean }
+  options?: { tools?: ToolDefinition[]; trackVocabularyUsage?: boolean; task?: LLMTask }
 ): Promise<string> {
   const tools = options?.tools ?? CONVERSATION_TOOLS;
   const shouldTrackVocabulary = options?.trackVocabularyUsage ?? true;
-  const provider = getLLMProvider();
-  if (!shouldUseToolCalling(provider)) {
-    const response = await sendMessage(messages, systemPrompt);
+  const task = options?.task ?? "chat";
+  const target = resolveTaskTarget(task);
+  if (!shouldUseToolCalling(target.provider)) {
+    const response = await sendMessage(messages, systemPrompt, { task });
     if (shouldTrackVocabulary) {
       await trackVocabularyUsage(response);
     }
     return response;
   }
-  if (provider !== "anthropic") {
-    return sendMessageWithToolsOR(messages, systemPrompt, tools, shouldTrackVocabulary);
+  if (target.provider !== "anthropic") {
+    return sendMessageWithToolsOR(target, messages, systemPrompt, tools, shouldTrackVocabulary);
   }
-  return sendMessageWithToolsAnthropic(messages, systemPrompt, tools, shouldTrackVocabulary);
+  return sendMessageWithToolsAnthropic(target, messages, systemPrompt, tools, shouldTrackVocabulary);
 }
 
 async function sendMessageWithToolsAnthropic(
+  target: ResolvedTaskTarget,
   messages: Message[],
   systemPrompt: string,
   tools: ToolDefinition[],
@@ -1023,6 +1182,7 @@ async function sendMessageWithToolsAnthropic(
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const result = await callAnthropic(systemPrompt, apiMessages, {
+      model: target.model,
       tools,
       temperature: TASK_TEMPERATURES.conversation,
     });
@@ -1047,6 +1207,7 @@ async function sendMessageWithToolsAnthropic(
 }
 
 async function sendMessageWithToolsOR(
+  target: ResolvedTaskTarget,
   messages: Message[],
   systemPrompt: string,
   tools: ToolDefinition[],
@@ -1058,7 +1219,7 @@ async function sendMessageWithToolsOR(
   }
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const result = await callConfiguredOpenAICompatible(systemPrompt, orMessages, {
+    const result = await callTargetOpenAICompatible(target, systemPrompt, orMessages, {
       tools,
       requestKind: "conversation",
     });
@@ -1487,29 +1648,18 @@ Setting: ${scenario.setting}
 Assistant role: ${scenario.character_role}
 Objectives: ${scenario.objectives.join(", ")}${customBlock}${personalContextBlock}`;
 
-  const provider = getLLMProvider();
-  let responseText: string;
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      {
-        maxTokens: 2400,
-        requestKind: "structured",
-        responseSchema: SHADOW_SCRIPT_RESPONSE_SCHEMA,
-      }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the practice script", result);
-    responseText = result.text;
-  } else {
-    responseText = (
-      await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
-        maxTokens: 2400,
-        temperature: TASK_TEMPERATURES.structured,
-      })
-    ).text;
-    if (!responseText) throw new ClaudeError("The AI returned no practice script text. Try again.");
-  }
+  const responseText = await callTaskSingleTurn(
+    "quiz",
+    systemPrompt,
+    [{ id: "shadow-script-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 2400,
+      requestKind: "structured",
+      responseSchema: SHADOW_SCRIPT_RESPONSE_SCHEMA,
+      subject: "the practice script",
+      emptyAnthropicError: "The AI returned no practice script text. Try again.",
+    }
+  );
 
   let parsed: unknown;
   try {
@@ -1632,29 +1782,18 @@ Guidelines:
 Title: ${title.trim()}
 Description: ${description.trim()}`;
 
-  const provider = getLLMProvider();
-  let responseText: string;
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      {
-        maxTokens: 1400,
-        requestKind: "structured",
-        responseSchema: CUSTOM_SCENARIO_RESPONSE_SCHEMA,
-      }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the scenario draft", result);
-    responseText = result.text;
-  } else {
-    responseText = (
-      await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
-        maxTokens: 1400,
-        temperature: TASK_TEMPERATURES.structured,
-      })
-    ).text;
-    if (!responseText) throw new ClaudeError("The AI returned no scenario draft text. Try again.");
-  }
+  const responseText = await callTaskSingleTurn(
+    "chat",
+    systemPrompt,
+    [{ id: "custom-scenario-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 1400,
+      requestKind: "structured",
+      responseSchema: CUSTOM_SCENARIO_RESPONSE_SCHEMA,
+      subject: "the scenario draft",
+      emptyAnthropicError: "The AI returned no scenario draft text. Try again.",
+    }
+  );
 
   let parsed: unknown;
   try {
@@ -1724,29 +1863,18 @@ Rules:
 PLAN SEED:
 ${JSON.stringify(request, null, 2)}`;
 
-  const provider = getLLMProvider();
-  let responseText: string;
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      {
-        maxTokens: 1200,
-        requestKind: "structured",
-        responseSchema: STUDY_PLAN_RESPONSE_SCHEMA,
-      }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the study plan", result);
-    responseText = result.text;
-  } else {
-    responseText = (
-      await callAnthropic(systemPrompt, [{ role: "user", content: userMessage }], {
-        maxTokens: 1200,
-        temperature: TASK_TEMPERATURES.structured,
-      })
-    ).text;
-    if (!responseText) throw new ClaudeError("The AI returned no study plan text. Try again.");
-  }
+  const responseText = await callTaskSingleTurn(
+    "chat",
+    systemPrompt,
+    [{ id: "study-plan-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 1200,
+      requestKind: "structured",
+      responseSchema: STUDY_PLAN_RESPONSE_SCHEMA,
+      subject: "the study plan",
+      emptyAnthropicError: "The AI returned no study plan text. Try again.",
+    }
+  );
 
   let parsed: unknown;
   try {
@@ -1814,25 +1942,16 @@ export async function translateJapaneseText(
   const targetLanguage = getTranslationTargetLanguage(targetLocale);
   const systemPrompt =
     `You are a Japanese translator. Translate the given Japanese text to natural ${targetLanguage}. Only output the translation, nothing else.`;
-  const provider = getLLMProvider();
-
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: japaneseText }],
-      { requestKind: "translation" }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the translation", result);
-    return result.text;
-  }
-
-  const result = await callAnthropic(
+  return callTaskSingleTurn(
+    "chat",
     systemPrompt,
-    [{ role: "user", content: japaneseText }],
-    { temperature: TASK_TEMPERATURES.translation }
+    [{ id: "translate-request", role: "user", content: japaneseText, timestamp: "" }],
+    {
+      requestKind: "translation",
+      subject: "the translation",
+      emptyAnthropicError: "No text content in translation response",
+    }
   );
-  if (!result.text) throw new ClaudeError("No text content in translation response");
-  return result.text;
 }
 
 export async function translateToEnglish(japaneseText: string): Promise<string> {
@@ -1895,29 +2014,18 @@ Focus on:
 
 Be encouraging but honest.`;
 
-  const provider = getLLMProvider();
-
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      {
-        maxTokens: 4096,
-        requestKind: "structured",
-        responseSchema: FEEDBACK_RESPONSE_SCHEMA,
-      }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the session feedback", result);
-    return result.text;
-  }
-
-  const result = await callAnthropic(
+  return callTaskSingleTurn(
+    "feedback",
     systemPrompt,
-    [{ role: "user", content: userMessage }],
-    { maxTokens: 4096, temperature: TASK_TEMPERATURES.structured }
+    [{ id: "feedback-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 4096,
+      requestKind: "structured",
+      responseSchema: FEEDBACK_RESPONSE_SCHEMA,
+      subject: "the session feedback",
+      emptyAnthropicError: "No text content in feedback response",
+    }
   );
-  if (!result.text) throw new ClaudeError("No text content in feedback response");
-  return result.text;
 }
 
 // ── Ongoing Chat ─────────────────────────────────────────────────
@@ -2006,25 +2114,17 @@ Return ONLY the summary text, no headers or formatting. Keep it under 500 words.
     ? `PREVIOUS SUMMARY:\n${existingSummary}\n\nNEW MESSAGES TO INCORPORATE:\n${transcript}`
     : `MESSAGES TO SUMMARIZE:\n${transcript}`;
 
-  const provider = getLLMProvider();
-
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      { maxTokens: 1024, requestKind: "summary" }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the conversation summary", result);
-    return result.text;
-  }
-
-  const result = await callAnthropic(
+  return callTaskSingleTurn(
+    "chat",
     systemPrompt,
-    [{ role: "user", content: userMessage }],
-    { maxTokens: 1024, temperature: TASK_TEMPERATURES.summary }
+    [{ id: "summarize-chat-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 1024,
+      requestKind: "summary",
+      subject: "the conversation summary",
+      emptyAnthropicError: "Failed to generate summary",
+    }
   );
-  if (!result.text) throw new ClaudeError("Failed to generate summary");
-  return result.text;
 }
 
 export async function summarizeSenseiConversation(
@@ -2049,23 +2149,15 @@ Return ONLY the summary text, no headers or markdown. Keep it under 500 words an
     ? `PREVIOUS SUMMARY:\n${existingSummary}\n\nNEW MESSAGES TO INCORPORATE:\n${transcript}`
     : `MESSAGES TO SUMMARIZE:\n${transcript}`;
 
-  const provider = getLLMProvider();
-
-  if (provider !== "anthropic") {
-    const result = await callConfiguredOpenAICompatible(
-      systemPrompt,
-      [{ role: "user", content: userMessage }],
-      { maxTokens: 1024, requestKind: "summary" }
-    );
-    if (!result.text) throw buildNoFinalAnswerError("the Sensei summary", result);
-    return result.text;
-  }
-
-  const result = await callAnthropic(
+  return callTaskSingleTurn(
+    "sensei",
     systemPrompt,
-    [{ role: "user", content: userMessage }],
-    { maxTokens: 1024, temperature: TASK_TEMPERATURES.summary }
+    [{ id: "summarize-sensei-request", role: "user", content: userMessage, timestamp: "" }],
+    {
+      maxTokens: 1024,
+      requestKind: "summary",
+      subject: "the Sensei summary",
+      emptyAnthropicError: "Failed to generate Sensei summary",
+    }
   );
-  if (!result.text) throw new ClaudeError("Failed to generate Sensei summary");
-  return result.text;
 }

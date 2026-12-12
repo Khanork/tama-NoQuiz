@@ -300,14 +300,26 @@ export type ReasoningPreference =
   | "high"
   | "max";
 
+export type LLMProviderType = "anthropic" | "openrouter" | "local";
+
+export type LLMTask = "chat" | "feedback" | "quiz" | "sensei";
+
+export interface TaskModelOverride {
+  provider: LLMProviderType;
+  model?: string;
+}
+
+export type TaskModelRouting = Partial<Record<LLMTask, TaskModelOverride>>;
+
 export interface AccountPreferences {
   appLocale: AppLocale;
   apiOnboardingDismissed: boolean;
-  llmProvider: "anthropic" | "openrouter" | "local";
+  llmProvider: LLMProviderType;
   openRouterModel: string;
   localBaseUrl?: string;
   localModel?: string;
   localToolsEnabled?: boolean;
+  taskModelRouting?: TaskModelRouting;
   reasoningPreference?: ReasoningPreference;
   automaticModelRecovery?: boolean;
   displayMode: "light" | "dark" | "system";

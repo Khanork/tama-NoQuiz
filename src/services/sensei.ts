@@ -3,6 +3,7 @@ import { emitDataChanged } from "@/services/app-events";
 import { formatLocalDate } from "@/services/local-date";
 import {
   getContextMessages,
+  resolveTaskTarget,
   sendMessage,
   sendMessageWithTools,
   shouldUseToolCalling,
@@ -948,8 +949,9 @@ export async function sendSenseiUserMessage(
     getQuizzes(),
     getActiveStudyPlan(),
   ]);
+  const senseiTarget = resolveTaskTarget("sensei");
   const toolsEnabled =
-    shouldUseToolCalling() &&
+    shouldUseToolCalling(senseiTarget.provider) &&
     shouldEnableSenseiTools(trimmed, view, pendingThread.messages.slice(-6));
   const quizRequested = shouldCreateSenseiQuiz(trimmed);
   const accountSummary = buildAccountSummary({
@@ -1001,8 +1003,9 @@ export async function sendSenseiUserMessage(
     ? await sendMessageWithTools(modelMessages, systemPrompt, {
         tools: SENSEI_TOOLS,
         trackVocabularyUsage: false,
+        task: "sensei",
       })
-    : await sendMessage(modelMessages, systemPrompt);
+    : await sendMessage(modelMessages, systemPrompt, { task: "sensei" });
   const assistantMessage: Message = {
     id: crypto.randomUUID(),
     role: "assistant",

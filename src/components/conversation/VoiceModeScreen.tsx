@@ -35,6 +35,7 @@ import { getVoiceInputMode } from "@/services/voice-input";
 import {
   buildScenarioPrompt,
   generateShadowScript,
+  resolveTaskTarget,
   sendMessage,
   sendMessageWithTools,
   shouldUseToolCalling,
@@ -228,7 +229,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
       try {
         const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
-        const useToolCalling = shouldUseToolCalling();
+        const useToolCalling = shouldUseToolCalling(resolveTaskTarget("chat").provider);
         let dueVocab: PromptVocabHint[] | undefined;
         if (includeFlashcardVocab && !useToolCalling) {
           if (sessionDueVocabRef.current === null) {
@@ -426,7 +427,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
               })
             : undefined;
 
-        const useToolCalling = shouldUseToolCalling();
+        const useToolCalling = shouldUseToolCalling(resolveTaskTarget("chat").provider);
         let dueVocab: PromptVocabHint[] | undefined;
         if (includeFlashcardVocab && !useToolCalling) {
           try {

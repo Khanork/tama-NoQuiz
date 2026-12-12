@@ -16,6 +16,8 @@ import {
   setLocalModel,
   isLocalToolsEnabled,
   setLocalToolsEnabled,
+  getTaskModelRouting,
+  setTaskModelRouting,
 } from "@/services/claude";
 import {
   getReasoningPreference,
@@ -318,6 +320,20 @@ function isSenseiThread(value: unknown): value is SenseiThread {
   );
 }
 
+function isTaskModelRouting(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const allowedTasks = new Set(["chat", "feedback", "quiz", "sensei"]);
+  const allowedProviders = new Set(["anthropic", "openrouter", "local"]);
+  for (const [task, entry] of Object.entries(value)) {
+    if (!allowedTasks.has(task)) return false;
+    if (entry === undefined) continue;
+    if (!isRecord(entry)) return false;
+    if (!isString(entry.provider) || !allowedProviders.has(entry.provider)) return false;
+    if (entry.model !== undefined && !isString(entry.model)) return false;
+  }
+  return true;
+}
+
 function isAccountPreferences(value: unknown): value is AccountPreferences {
   if (!isRecord(value)) return false;
   return (
@@ -330,6 +346,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.localBaseUrl === undefined || isString(value.localBaseUrl)) &&
     (value.localModel === undefined || isString(value.localModel)) &&
     (value.localToolsEnabled === undefined || typeof value.localToolsEnabled === "boolean") &&
+    (value.taskModelRouting === undefined || isTaskModelRouting(value.taskModelRouting)) &&
     (value.reasoningPreference === undefined ||
       value.reasoningPreference === "auto" ||
       value.reasoningPreference === "none" ||
@@ -404,6 +421,9 @@ export function getAccountPreferences(): AccountPreferences {
     localBaseUrl: getLocalBaseUrl(),
     localModel: getLocalModel(),
     localToolsEnabled: isLocalToolsEnabled(),
+    ...(Object.keys(getTaskModelRouting()).length > 0
+      ? { taskModelRouting: getTaskModelRouting() }
+      : {}),
     reasoningPreference: getReasoningPreference(),
     automaticModelRecovery: isAutomaticModelRecoveryEnabled(),
     displayMode: getDisplayMode(),
@@ -423,9 +443,8 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
   setOpenRouterModel(preferences.openRouterModel);
   if (preferences.localBaseUrl) setLocalBaseUrl(preferences.localBaseUrl);
   if (preferences.localModel) setLocalModel(preferences.localModel);
-  if (preferences.localToolsEnabled !== undefined) {
-    setLocalToolsEnabled(preferences.localToolsEnabled);
-  }
+  setLocalToolsEnabled(preferences.localToolsEnabled ?? false);
+  setTaskModelRouting(preferences.taskModelRouting ?? {});
   setReasoningPreference(preferences.reasoningPreference ?? "auto");
   setAutomaticModelRecoveryEnabled(preferences.automaticModelRecovery ?? true);
   setDisplayMode(preferences.displayMode);
