@@ -287,4 +287,71 @@ describe("tts.ts", () => {
     expect(fetchSpy.mock.calls[0][1]?.signal).toBe(controller.signal);
     expect(fetchSpy.mock.calls[1][1]?.signal).toBe(controller.signal);
   });
+
+  it("warms up uninitialized VOICEVOX speakers via /initialize_speaker and deduplicates in-flight calls", async () => {
+    let resolveInit!: () => void;
+    const initGate = new Promise<void>((resolve) => {
+      resolveInit = resolve;
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => false,
+      } as Response)
+      .mockImplementationOnce(async () => {
+        await initGate;
+        return { ok: true } as Response;
+      });
+
+    const p1 = voicevoxEngine.warmupVoice!("74");
+    const p2 = voicevoxEngine.warmupVoice!("74");
+    resolveInit();
+    await Promise.all([p1, p2]);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/is_initialized_speaker?speaker=74");
+    expect(String(fetchSpy.mock.calls[1][0])).toContain(
+      "/initialize_speaker?speaker=74&skip_reinit=true"
+    );
+    expect(fetchSpy.mock.calls[1][1]?.method).toBe("POST");
+  });
+
+  it("skips /initialize_speaker when speaker is already initialized and warms up non-blocking on initializeTTS", async () => {
+    installMockBrowserStorage();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => true,
+    } as Response);
+
+    await voicevoxEngine.warmupVoice!("2");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/is_initialized_speaker?speaker=2");
+
+    const warmedIds: string[] = [];
+    const mockEngine: TTSEngine = {
+      name: "VOICEVOX",
+      type: "voicevox",
+      checkStatus: async () => true,
+      getSpeakers: async () => [
+        {
+          name: DEFAULT_VOICEVOX_SPEAKER_NAME,
+          id: "spk-nia",
+          styles: [{ name: DEFAULT_VOICEVOX_STYLE_NAME, id: "74" }],
+        },
+      ],
+      warmupVoice: async (id) => {
+        warmedIds.push(id);
+        throw new Error("simulated warmup failure");
+      },
+      synthesize: async () => new ArrayBuffer(0),
+    };
+    registerEngine(mockEngine);
+
+    const init = await initializeTTS("voicevox");
+    expect(init.available).toBe(true);
+    expect(init.speakerId).toBe("74");
+    expect(warmedIds).toEqual(["74"]);
+  });
 });

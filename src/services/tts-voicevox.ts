@@ -7,6 +7,8 @@ import type { TTSEngine, TTSSpeaker, TTSynthesisOptions } from "./tts";
 
 const VOICEVOX_BASE_URL = "http://localhost:50021";
 
+const inFlightSpeakerWarmups = new Map<number, Promise<void>>();
+
 interface VoicevoxSpeakerInfo {
   policy?: string;
 }
@@ -122,5 +124,45 @@ export const voicevoxEngine: TTSEngine = {
       query.speedScale = options.speechRate;
     }
     return synthesizeFromQuery(query, speakerId, options?.signal);
+  },
+
+  async warmupVoice(voiceId: string): Promise<void> {
+    const speakerId = parseInt(voiceId, 10);
+    if (!Number.isInteger(speakerId) || speakerId < 0) return;
+
+    const existing = inFlightSpeakerWarmups.get(speakerId);
+    if (existing) return existing;
+
+    const warmupPromise = (async () => {
+      try {
+        const checkParams = new URLSearchParams({ speaker: speakerId.toString() });
+        const checkRes = await fetch(
+          `${VOICEVOX_BASE_URL}/is_initialized_speaker?${checkParams.toString()}`,
+          { method: "GET" }
+        );
+        if (checkRes.ok) {
+          const initialized = (await checkRes.json()) as unknown;
+          if (initialized === true) {
+            return;
+          }
+        }
+
+        const initParams = new URLSearchParams({
+          speaker: speakerId.toString(),
+          skip_reinit: "true",
+        });
+        await fetch(
+          `${VOICEVOX_BASE_URL}/initialize_speaker?${initParams.toString()}`,
+          { method: "POST" }
+        );
+      } catch {
+        // Best-effort background warmup; ignore transient engine errors.
+      } finally {
+        inFlightSpeakerWarmups.delete(speakerId);
+      }
+    })();
+
+    inFlightSpeakerWarmups.set(speakerId, warmupPromise);
+    return warmupPromise;
   },
 };

@@ -24,6 +24,7 @@ export interface TTSEngine {
   checkStatus(): Promise<boolean>;
   getSpeakers(): Promise<TTSSpeaker[]>;
   getSpeakerPolicy?(speakerId: string): Promise<string | null>;
+  warmupVoice?(voiceId: string): Promise<void>;
   synthesize(
     text: string,
     voiceId?: string,
@@ -423,6 +424,22 @@ function cleanTextForTTS(text: string): string {
 // ── Public API (delegates to active engine) ────────────
 
 /**
+ * Best-effort background warmup for the selected voice (e.g., VOICEVOX
+ * `/initialize_speaker` so the first spoken turn skips `.vvm` load latency).
+ */
+export function warmupTTSVoice(
+  voiceId?: string,
+  engineType?: TTSEngineType
+): Promise<void> {
+  const engine = getEngine(engineType);
+  const targetVoiceId = voiceId ?? getStoredVoiceId();
+  if (!targetVoiceId || !engine.warmupVoice) {
+    return Promise.resolve();
+  }
+  return engine.warmupVoice(targetVoiceId).catch(() => {});
+}
+
+/**
  * Initialize TTS: check active engine, find stored voice or default.
  */
 export async function initializeTTS(engineType?: TTSEngineType): Promise<{
@@ -445,6 +462,7 @@ export async function initializeTTS(engineType?: TTSEngineType): Promise<{
     for (const speaker of speakers) {
       for (const style of speaker.styles) {
         if (style.id === storedId) {
+          void warmupTTSVoice(storedId, engine.type);
           return {
             available: true,
             speakerId: storedId,
@@ -467,6 +485,7 @@ export async function initializeTTS(engineType?: TTSEngineType): Promise<{
 
     if (defaultSpeaker && defaultStyle) {
       setStoredVoiceId(defaultStyle.id);
+      void warmupTTSVoice(defaultStyle.id, engine.type);
       return {
         available: true,
         speakerId: defaultStyle.id,
@@ -479,6 +498,7 @@ export async function initializeTTS(engineType?: TTSEngineType): Promise<{
   if (speakers.length > 0 && speakers[0].styles.length > 0) {
     const id = speakers[0].styles[0].id;
     setStoredVoiceId(id);
+    void warmupTTSVoice(id, engine.type);
     return {
       available: true,
       speakerId: id,

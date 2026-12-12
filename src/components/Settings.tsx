@@ -65,6 +65,7 @@ import {
   getAllVoiceOptions,
   initializeTTS,
   speak,
+  warmupTTSVoice,
 } from "@/services/tts";
 import {
   type TranscriptionEngine,
@@ -663,6 +664,7 @@ export function Settings() {
   const handleVoiceChange = (voiceId: string) => {
     setSelectedVoiceId(voiceId);
     setDefaultVoiceId(voiceId);
+    void warmupTTSVoice(voiceId, ttsEngine);
     const voice = voiceOptions.find((v) => v.id === voiceId);
     if (voice) {
       setMessage({ type: "success", text: t("settings.voiceChanged", { name: voice.name }) });
