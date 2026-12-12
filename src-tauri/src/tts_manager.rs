@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -12,6 +12,7 @@ use std::os::windows::process::CommandExt;
 
 const VOICEVOX_PORT: u16 = 50021;
 const VOICEVOX_VERSION: &str = "0.25.1";
+const SBV2_ENV_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -105,10 +106,24 @@ fn replace_managed_process(slot: &Mutex<Option<ManagedProcess>>, next: Option<Ma
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sbv2EnvProbe {
+    python: Option<String>,
+    installed: bool,
+    has_models: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CachedSbv2Env {
+    probed_at: Instant,
+    env: Sbv2EnvProbe,
+}
+
 pub struct TTSProcessState {
     voicevox_process: Mutex<Option<ManagedProcess>>,
     sbv2_process: Mutex<Option<ManagedProcess>>,
     voicevox_downloading: AtomicBool,
+    sbv2_env_cache: Mutex<Option<CachedSbv2Env>>,
 }
 
 impl TTSProcessState {
@@ -117,8 +132,73 @@ impl TTSProcessState {
             voicevox_process: Mutex::new(None),
             sbv2_process: Mutex::new(None),
             voicevox_downloading: AtomicBool::new(false),
+            sbv2_env_cache: Mutex::new(None),
         }
     }
+}
+
+fn read_cached_sbv2_env(
+    cache: &Mutex<Option<CachedSbv2Env>>,
+    now: Instant,
+    ttl: Duration,
+    force_refresh: bool,
+) -> Option<Sbv2EnvProbe> {
+    if force_refresh {
+        return None;
+    }
+    let guard = cache.lock().ok()?;
+    let cached = guard.as_ref()?;
+    if now.saturating_duration_since(cached.probed_at) < ttl {
+        Some(cached.env.clone())
+    } else {
+        None
+    }
+}
+
+fn store_cached_sbv2_env(
+    cache: &Mutex<Option<CachedSbv2Env>>,
+    now: Instant,
+    env: &Sbv2EnvProbe,
+) {
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedSbv2Env {
+            probed_at: now,
+            env: env.clone(),
+        });
+    }
+}
+
+fn probe_sbv2_env_blocking() -> Sbv2EnvProbe {
+    let python = find_python();
+    let installed = python
+        .as_deref()
+        .map(check_sbv2_installed)
+        .unwrap_or(false);
+    let has_models = sbv2_has_models();
+    Sbv2EnvProbe {
+        python,
+        installed,
+        has_models,
+    }
+}
+
+async fn resolve_sbv2_env(state: &TTSProcessState, force_refresh: bool) -> Result<Sbv2EnvProbe, String> {
+    let now = Instant::now();
+    if let Some(cached) = read_cached_sbv2_env(
+        &state.sbv2_env_cache,
+        now,
+        SBV2_ENV_CACHE_TTL,
+        force_refresh,
+    ) {
+        return Ok(cached);
+    }
+
+    let probed = tokio::task::spawn_blocking(probe_sbv2_env_blocking)
+        .await
+        .map_err(|e| format!("SBV2 environment probe task failed: {e}"))?;
+
+    store_cached_sbv2_env(&state.sbv2_env_cache, Instant::now(), &probed);
+    Ok(probed)
 }
 
 // ── Serializable response types ─────────────────────────────────────
@@ -871,7 +951,13 @@ pub async fn voicevox_status(
     let running = is_voicevox_running().await;
     let path = find_voicevox_path(&app);
     let managed_pid = reap_if_exited(&state.voicevox_process);
-    let pid = managed_pid.or_else(|| find_pid_on_port(VOICEVOX_PORT));
+    let pid = match managed_pid {
+        Some(p) => Some(p),
+        None if running => tokio::task::spawn_blocking(|| find_pid_on_port(VOICEVOX_PORT))
+            .await
+            .unwrap_or(None),
+        None => None,
+    };
     let managed = managed_pid.is_some();
     let can_download = get_engine_dir_name() != "unknown";
     let is_downloading = state.voicevox_downloading.load(Ordering::Relaxed);
@@ -1119,27 +1205,29 @@ async fn download_voicevox_inner(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn sbv2_status(
     port: Option<u16>,
+    force_refresh: Option<bool>,
     state: State<'_, TTSProcessState>,
 ) -> Result<SBV2Status, String> {
     let port = port.unwrap_or(5001);
     let running = is_sbv2_running(port).await;
     let managed_pid = reap_if_exited(&state.sbv2_process);
-    let pid = managed_pid.or_else(|| find_listening_pid_on_port(port));
-    let python = find_python();
-    let installed = python
-        .as_ref()
-        .map(|p| check_sbv2_installed(p))
-        .unwrap_or(false);
-    let has_models = sbv2_has_models();
+    let pid = match managed_pid {
+        Some(p) => Some(p),
+        None if running => tokio::task::spawn_blocking(move || find_listening_pid_on_port(port))
+            .await
+            .unwrap_or(None),
+        None => None,
+    };
+    let env = resolve_sbv2_env(&state, force_refresh.unwrap_or(false)).await?;
     let managed = managed_pid.is_some();
 
     Ok(SBV2Status {
         running,
         pid,
         managed_by_us: managed,
-        installed,
-        python,
-        has_models,
+        installed: env.installed,
+        python: env.python,
+        has_models: env.has_models,
         port,
     })
 }
@@ -1155,11 +1243,12 @@ pub async fn start_sbv2(
         return Ok(());
     }
 
-    let python = find_python().ok_or(
+    let env = resolve_sbv2_env(&state, true).await?;
+    let python = env.python.ok_or(
         "Python 3 not found. Install a Python 3 venv: python3 -m venv .venv && source .venv/bin/activate",
     )?;
 
-    if !check_sbv2_installed(&python) {
+    if !env.installed {
         return Err(
             "style_bert_vits2 not installed. Run: pip install style-bert-vits2 fastapi uvicorn"
                 .to_string(),
@@ -1169,7 +1258,7 @@ pub async fn start_sbv2(
     let server_path = sbv2_server_path().ok_or("Cannot find server/sbv2_api.py")?;
     let models_path = sbv2_models_path().ok_or("Cannot find sbv2-models/")?;
 
-    if !sbv2_has_models() {
+    if !env.has_models {
         return Err("No voice models found in sbv2-models/".to_string());
     }
 
@@ -1324,6 +1413,36 @@ Active Connections
         assert!(
             !is_pid_alive(pid),
             "managed child process {pid} should be terminated and reaped"
+        );
+    }
+
+    #[test]
+    fn sbv2_env_cache_reuses_within_ttl_and_respects_expiry_and_force_refresh() {
+        let cache = Mutex::new(None);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+
+        let initial = Sbv2EnvProbe {
+            python: Some("python3".to_string()),
+            installed: false,
+            has_models: false,
+        };
+        assert_eq!(read_cached_sbv2_env(&cache, t0, ttl, false), None);
+
+        store_cached_sbv2_env(&cache, t0, &initial);
+        assert_eq!(
+            read_cached_sbv2_env(&cache, t0 + Duration::from_secs(30), ttl, false),
+            Some(initial.clone())
+        );
+        // Force refresh bypasses warm cache.
+        assert_eq!(
+            read_cached_sbv2_env(&cache, t0 + Duration::from_secs(5), ttl, true),
+            None
+        );
+        // Expired cache triggers re-probe.
+        assert_eq!(
+            read_cached_sbv2_env(&cache, t0 + Duration::from_secs(61), ttl, false),
+            None
         );
     }
 }

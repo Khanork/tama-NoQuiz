@@ -38,10 +38,10 @@ export function SBV2Control({ onStatusChange, compact = false }: SBV2ControlProp
   const [error, setError] = useState<string | null>(null);
   const [actionInProgress, setActionInProgress] = useState<"starting" | "stopping" | null>(null);
 
-  const checkStatus = useCallback(async () => {
+  const checkStatus = useCallback(async (forceRefresh = false) => {
     try {
       const port = getSbv2Port();
-      const data = await invoke<SBV2Status>("sbv2_status", { port });
+      const data = await invoke<SBV2Status>("sbv2_status", { port, forceRefresh });
       setStatus(data);
       onStatusChange?.(data.running);
     } catch (err) {
@@ -50,8 +50,8 @@ export function SBV2Control({ onStatusChange, compact = false }: SBV2ControlProp
   }, [onStatusChange]);
 
   useEffect(() => {
-    checkStatus();
-    const interval = setInterval(checkStatus, 5000);
+    void checkStatus(false);
+    const interval = setInterval(() => void checkStatus(false), 5000);
     return () => clearInterval(interval);
   }, [checkStatus]);
 
@@ -66,7 +66,7 @@ export function SBV2Control({ onStatusChange, compact = false }: SBV2ControlProp
 
       const port = getSbv2Port();
       await invoke("start_sbv2", { port });
-      await checkStatus();
+      await checkStatus(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -83,7 +83,7 @@ export function SBV2Control({ onStatusChange, compact = false }: SBV2ControlProp
     try {
       const port = getSbv2Port();
       await invoke("stop_sbv2", { port });
-      await checkStatus();
+      await checkStatus(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -173,7 +173,7 @@ export function SBV2Control({ onStatusChange, compact = false }: SBV2ControlProp
               </a>
             </Button>
           )}
-          <Button variant="ghost" onClick={checkStatus} disabled={loading}>{t("common.refresh")}</Button>
+          <Button variant="ghost" onClick={() => void checkStatus(true)} disabled={loading}>{t("common.refresh")}</Button>
         </div>
 
         {actionInProgress === "starting" && (
