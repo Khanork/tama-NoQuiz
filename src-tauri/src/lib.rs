@@ -350,6 +350,7 @@ pub fn run() {
             whisper::get_whisper_model_status,
             whisper::list_whisper_models,
             whisper::set_whisper_model,
+            whisper::set_whisper_cpu_threads,
             whisper::load_whisper_model,
             whisper::cancel_whisper_download,
             whisper::transcribe_audio,

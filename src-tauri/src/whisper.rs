@@ -12,6 +12,7 @@ use whisper_rs::{
 
 pub const DEFAULT_MODEL_ID: &str = "small";
 const SELECTED_MODEL_FILE: &str = "selected_model.txt";
+const WHISPER_CPU_THREADS_FILE: &str = "cpu_num_threads.txt";
 const MAX_DIAGNOSTIC_ENTRIES: usize = 25;
 const MAX_INITIAL_PROMPT_CHARS: usize = 240;
 
@@ -85,6 +86,7 @@ struct LoadedWhisper {
 pub struct WhisperModelState {
     engine: Arc<tokio::sync::Mutex<Option<LoadedWhisper>>>,
     loaded_meta: Mutex<Option<LoadedModelMeta>>,
+    configured_cpu_threads: Mutex<Option<u32>>,
     pub is_downloading: AtomicBool,
     download_cancelled: AtomicBool,
     diagnostics: Mutex<VecDeque<WhisperDiagnosticEntry>>,
@@ -95,6 +97,7 @@ impl WhisperModelState {
         Self {
             engine: Arc::new(tokio::sync::Mutex::new(None)),
             loaded_meta: Mutex::new(None),
+            configured_cpu_threads: Mutex::new(None),
             is_downloading: AtomicBool::new(false),
             download_cancelled: AtomicBool::new(false),
             diagnostics: Mutex::new(VecDeque::new()),
@@ -120,6 +123,27 @@ impl WhisperModelState {
         *guard = meta;
     }
 
+    fn configured_cpu_threads(&self) -> Option<u32> {
+        *self
+            .configured_cpu_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_configured_cpu_threads(&self, threads: Option<u32>) {
+        let mut guard = self
+            .configured_cpu_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = threads;
+    }
+
+    fn effective_cpu_threads(&self) -> u32 {
+        let logical = crate::tts_manager::logical_cpu_cores();
+        let physical = crate::tts_manager::detect_physical_cpu_cores();
+        resolve_whisper_cpu_threads(self.configured_cpu_threads(), physical, logical)
+    }
+
     fn record_diagnostic(&self, entry: WhisperDiagnosticEntry) {
         let mut diagnostics = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
         diagnostics.push_front(entry);
@@ -138,6 +162,11 @@ pub struct ModelStatus {
     pub loaded_model_id: Option<String>,
     pub backend: String,
     pub vulkan_compiled: bool,
+    pub configured_cpu_threads: Option<u32>,
+    pub effective_cpu_threads: u32,
+    pub default_cpu_threads: u32,
+    pub physical_cpu_cores: u32,
+    pub logical_cpu_cores: u32,
 }
 
 #[derive(Clone, Serialize)]
@@ -173,22 +202,46 @@ pub struct WhisperDiagnosticEntry {
     pub error: Option<String>,
 }
 
-fn logical_processor_count() -> usize {
-    std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(4)
+/// Default Whisper CPU thread budget designed to coexist with VOICEVOX
+/// (which defaults to `physical_cores` threads) while leaving at least 1
+/// logical thread for the OS, audio, and UI so barge-in does not spin-lock.
+///
+/// Formula: `(logical - physical - 1).clamp(min(2, physical), physical)`.
+/// Examples: 4C/8T -> 3, 6C/12T -> 5, 8C/16T -> 7, 4C/4T -> 2, 1C/1T -> 1.
+fn default_whisper_cpu_threads_for(physical_cores: u32, logical_cores: u32) -> u32 {
+    let logical = logical_cores.max(1);
+    let max_default = physical_cores.clamp(1, logical);
+    let min_default = 2u32.min(max_default);
+    logical
+        .saturating_sub(physical_cores)
+        .saturating_sub(1)
+        .clamp(min_default, max_default)
 }
 
-fn adaptive_thread_count_for(logical_processors: usize) -> i32 {
-    let logical_processors = logical_processors.max(1);
-    if logical_processors <= 4 {
-        return logical_processors as i32;
+fn resolve_whisper_cpu_threads(
+    configured: Option<u32>,
+    physical_cores: u32,
+    logical_cores: u32,
+) -> u32 {
+    let max_threads = logical_cores.max(1);
+    match configured {
+        Some(n) if n > 0 => n.clamp(1, max_threads),
+        _ => default_whisper_cpu_threads_for(physical_cores, max_threads),
     }
+}
 
-    // Use roughly 75% of the machine while leaving capacity for the UI, audio,
-    // TTS, and the operating system. Beyond 12 threads, Whisper tends to see
-    // diminishing returns from CPU parallelism.
-    ((logical_processors * 3 + 3) / 4).clamp(4, 12) as i32
+fn whisper_cpu_threads_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(models_dir(app)?.join(WHISPER_CPU_THREADS_FILE))
+}
+
+fn sync_cpu_threads_from_disk(app: &AppHandle, state: &WhisperModelState) -> Option<u32> {
+    let logical = crate::tts_manager::logical_cpu_cores();
+    let configured = whisper_cpu_threads_file(app)
+        .ok()
+        .and_then(|path| crate::tts_manager::read_cpu_threads_from_file(&path))
+        .map(|n| n.clamp(1, logical));
+    state.set_configured_cpu_threads(configured);
+    configured
 }
 
 fn vulkan_compiled() -> bool {
@@ -325,6 +378,7 @@ fn load_whisper_bundle(path: &Path, model_id: &str) -> Result<LoadedWhisper, Str
 
 /// Automatically load the selected Whisper model at startup if it's already downloaded.
 pub async fn auto_load_if_downloaded(app: &AppHandle, state: &WhisperModelState) {
+    let _ = sync_cpu_threads_from_disk(app, state);
     if state.is_loaded() {
         return;
     }
@@ -384,6 +438,17 @@ pub async fn auto_load_if_downloaded(app: &AppHandle, state: &WhisperModelState)
 }
 
 fn build_model_status(app: &AppHandle, state: &WhisperModelState) -> Result<ModelStatus, String> {
+    let configured_cpu_threads = sync_cpu_threads_from_disk(app, state);
+    let logical_cpu_cores = crate::tts_manager::logical_cpu_cores();
+    let physical_cpu_cores = crate::tts_manager::detect_physical_cpu_cores();
+    let default_cpu_threads =
+        default_whisper_cpu_threads_for(physical_cpu_cores, logical_cpu_cores);
+    let effective_cpu_threads = resolve_whisper_cpu_threads(
+        configured_cpu_threads,
+        physical_cpu_cores,
+        logical_cpu_cores,
+    );
+
     let spec = read_selected_model_spec(app);
     let path = model_path_for(app, spec)?;
     let exists = path.exists();
@@ -410,7 +475,26 @@ fn build_model_status(app: &AppHandle, state: &WhisperModelState) -> Result<Mode
             .map(|m| m.backend)
             .unwrap_or_else(|| default_backend_label().to_string()),
         vulkan_compiled: vulkan_compiled(),
+        configured_cpu_threads,
+        effective_cpu_threads,
+        default_cpu_threads,
+        physical_cpu_cores,
+        logical_cpu_cores,
     })
+}
+
+#[tauri::command]
+pub async fn set_whisper_cpu_threads(
+    app: AppHandle,
+    state: State<'_, WhisperModelState>,
+    threads: Option<u32>,
+) -> Result<ModelStatus, String> {
+    let logical = crate::tts_manager::logical_cpu_cores();
+    let normalized = threads.filter(|&n| n > 0).map(|n| n.clamp(1, logical));
+    let config_path = whisper_cpu_threads_file(&app)?;
+    crate::tts_manager::write_cpu_threads_to_file(&config_path, normalized)?;
+    state.set_configured_cpu_threads(normalized);
+    build_model_status(&app, &state)
 }
 
 #[tauri::command]
@@ -892,8 +976,8 @@ pub async fn transcribe_pcm(
 
     let lang = language.unwrap_or_else(|| "ja".to_string());
     let prompt = normalize_initial_prompt(initial_prompt.as_deref());
-    let logical_processors = logical_processor_count();
-    let thread_count = adaptive_thread_count_for(logical_processors);
+    let logical_processors = crate::tts_manager::logical_cpu_cores() as usize;
+    let thread_count = state.effective_cpu_threads() as i32;
     let audio_duration_ms = (audio_data.len() as u64 * 1000) / 16000;
     log::info!(
         "Transcribing {} samples ({:.1}s) with language={}, prompt_chars={} using {}/{} threads",
@@ -1078,13 +1162,36 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_threads_use_three_quarters_with_a_twelve_thread_cap() {
-        assert_eq!(adaptive_thread_count_for(1), 1);
-        assert_eq!(adaptive_thread_count_for(2), 2);
-        assert_eq!(adaptive_thread_count_for(4), 4);
-        assert_eq!(adaptive_thread_count_for(8), 6);
-        assert_eq!(adaptive_thread_count_for(16), 12);
-        assert_eq!(adaptive_thread_count_for(32), 12);
+    fn default_whisper_threads_leave_headroom_for_voicevox_and_os() {
+        // Formula: (logical - physical - 1).clamp(min(2, physical), physical)
+        assert_eq!(default_whisper_cpu_threads_for(4, 8), 3);
+        assert_eq!(default_whisper_cpu_threads_for(6, 12), 5);
+        assert_eq!(default_whisper_cpu_threads_for(8, 16), 7);
+        assert_eq!(default_whisper_cpu_threads_for(2, 4), 2);
+        // Non-SMT systems still get safe >=2 threads (up to physical cores)
+        assert_eq!(default_whisper_cpu_threads_for(4, 4), 2);
+        assert_eq!(default_whisper_cpu_threads_for(8, 8), 2);
+        // Single-core systems never panic on clamp
+        assert_eq!(default_whisper_cpu_threads_for(1, 1), 1);
+        assert_eq!(default_whisper_cpu_threads_for(1, 2), 1);
+    }
+
+    #[test]
+    fn resolve_whisper_threads_applies_and_clamps_manual_overrides() {
+        assert_eq!(resolve_whisper_cpu_threads(None, 4, 8), 3);
+        assert_eq!(resolve_whisper_cpu_threads(Some(0), 4, 8), 3);
+        assert_eq!(resolve_whisper_cpu_threads(Some(2), 4, 8), 2);
+        assert_eq!(resolve_whisper_cpu_threads(Some(4), 4, 8), 4);
+        assert_eq!(resolve_whisper_cpu_threads(Some(8), 4, 8), 8);
+        assert_eq!(resolve_whisper_cpu_threads(Some(32), 4, 8), 8);
+
+        let state = WhisperModelState::new();
+        assert_eq!(state.configured_cpu_threads(), None);
+        state.set_configured_cpu_threads(Some(2));
+        assert_eq!(state.configured_cpu_threads(), Some(2));
+        assert_eq!(state.effective_cpu_threads(), 2);
+        state.set_configured_cpu_threads(None);
+        assert_eq!(state.configured_cpu_threads(), None);
     }
 
     #[test]

@@ -97,10 +97,60 @@ fn main() {
         .collect();
 
     let logical = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let threads = ((logical * 3 + 3) / 4).clamp(4, 12) as i32;
-    println!("CPU logical threads: {logical}, whisper threads: {threads}, clips: {}", clips.len());
+        .map(|n| n.get() as u32)
+        .unwrap_or(4)
+        .max(1);
+    let physical = {
+        #[cfg(target_os = "linux")]
+        {
+            let mut cores = std::collections::HashSet::new();
+            if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let Some(s) = name.to_str() else { continue };
+                    let Some(num) = s.strip_prefix("cpu") else { continue };
+                    if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+                        continue;
+                    }
+                    let topo = entry.path().join("topology");
+                    if let Ok(cid) = fs::read_to_string(topo.join("core_id")) {
+                        if let Ok(c) = cid.trim().parse::<u32>() {
+                            let pkg = fs::read_to_string(topo.join("physical_package_id"))
+                                .ok()
+                                .and_then(|p| p.trim().parse::<u32>().ok())
+                                .unwrap_or(0);
+                            cores.insert((pkg, c));
+                        }
+                    }
+                }
+            }
+            if cores.is_empty() {
+                (logical / 2).max(1)
+            } else {
+                cores.len() as u32
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (logical / 2).max(1)
+        }
+    };
+    let max_default = physical.clamp(1, logical);
+    let min_default = 2u32.min(max_default);
+    let default_threads = logical
+        .saturating_sub(physical)
+        .saturating_sub(1)
+        .clamp(min_default, max_default) as i32;
+    let threads = env::var("WHISPER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(default_threads);
+    let prompt_only = env::var("WHISPER_BENCH_PROMPT_ONLY").ok().as_deref() == Some("1");
+    println!(
+        "CPU logical={logical}, physical={physical}, whisper threads={threads}, clips={}",
+        clips.len()
+    );
 
     let prompt = "趣味は漫画を読むことです。アイスコーヒーをひとつください。いいえ、日本にいません。今ベトナムにいます。京都、のどが痛い、よろしくお願いします。";
 
@@ -125,21 +175,23 @@ fn main() {
         // Warmup on first clip
         let _ = run_single(&mut state, &clips[0].1, threads, None);
 
+        let total_audio_s: f64 = clips.iter().map(|(_, _, dur_s)| *dur_s).sum();
+
         // Measure 1: Reusable state, NO initial_prompt
         let mut total_ms: u128 = 0;
-        let mut total_audio_s = 0.0;
-        println!("  -- Reusable state (no prompt) --");
-        for (name, pcm, dur_s) in &clips {
-            let (ms, text) = run_single(&mut state, pcm, threads, None).expect("transcribe");
-            total_ms += ms;
-            total_audio_s += dur_s;
-            println!("    [{name}] ({dur_s:.2}s) -> {ms}ms (RTF={:.2}) | {text}", (ms as f64 / 1000.0) / dur_s);
+        if !prompt_only {
+            println!("  -- Reusable state (no prompt) --");
+            for (name, pcm, dur_s) in &clips {
+                let (ms, text) = run_single(&mut state, pcm, threads, None).expect("transcribe");
+                total_ms += ms;
+                println!("    [{name}] ({dur_s:.2}s) -> {ms}ms (RTF={:.2}) | {text}", (ms as f64 / 1000.0) / dur_s);
+            }
+            println!(
+                "  Summary (no prompt): total_audio={total_audio_s:.2}s, total_ms={total_ms}ms, avg_ms={:.0}ms, RTF={:.3}",
+                total_ms as f64 / clips.len() as f64,
+                (total_ms as f64 / 1000.0) / total_audio_s
+            );
         }
-        println!(
-            "  Summary (no prompt): total_audio={total_audio_s:.2}s, total_ms={total_ms}ms, avg_ms={:.0}ms, RTF={:.3}",
-            total_ms as f64 / clips.len() as f64,
-            (total_ms as f64 / 1000.0) / total_audio_s
-        );
 
         // Measure 2: Reusable state, WITH initial_prompt
         let mut total_ms_p: u128 = 0;
@@ -156,12 +208,14 @@ fn main() {
         );
 
         // Measure 3: Fresh create_state per clip overhead
-        let fresh_t0 = Instant::now();
-        for (_name, pcm, _dur_s) in &clips {
-            let mut fresh = ctx.create_state().expect("create_state");
-            let _ = run_single(&mut fresh, pcm, threads, None).expect("transcribe");
+        if !prompt_only {
+            let fresh_t0 = Instant::now();
+            for (_name, pcm, _dur_s) in &clips {
+                let mut fresh = ctx.create_state().expect("create_state");
+                let _ = run_single(&mut fresh, pcm, threads, None).expect("transcribe");
+            }
+            let fresh_total_ms = fresh_t0.elapsed().as_millis();
+            println!("  Fresh create_state total_ms={fresh_total_ms}ms (delta vs reusable: {:+}ms)", fresh_total_ms as i128 - total_ms as i128);
         }
-        let fresh_total_ms = fresh_t0.elapsed().as_millis();
-        println!("  Fresh create_state total_ms={fresh_total_ms}ms (delta vs reusable: {:+}ms)", fresh_total_ms as i128 - total_ms as i128);
     }
 }

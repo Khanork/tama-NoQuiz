@@ -82,10 +82,12 @@ import {
   getStoredWhisperModelId,
   listWhisperModels,
   setWhisperModel,
+  setWhisperCpuThreads,
   loadWhisperModel,
   cancelWhisperDownload,
   deleteWhisperModel,
   clearStoredWhisperModelId,
+  clearStoredWhisperCpuThreads,
   getWhisperDiagnostics,
   clearWhisperDiagnostics,
   type WhisperModelStatus,
@@ -503,6 +505,39 @@ export function Settings() {
     } catch (err) {
       console.error("Failed to switch whisper model:", err);
       setMessage({ type: "error", text: t("settings.whisperModelSwitchFailed") });
+      setTimeout(() => setMessage(null), 5000);
+    } finally {
+      setWhisperSwitching(false);
+    }
+  };
+
+  const handleWhisperCpuThreadsChange = async (value: string) => {
+    const nextThreads = value === "auto" ? null : parseInt(value, 10);
+    if (nextThreads !== null && (!Number.isInteger(nextThreads) || nextThreads < 1)) {
+      return;
+    }
+
+    setWhisperSwitching(true);
+    try {
+      const updated = await setWhisperCpuThreads(nextThreads);
+      setWhisperStatus(updated);
+      setMessage({
+        type: "success",
+        text: t("settings.whisperCpuThreadsUpdated", {
+          value:
+            updated.configured_cpu_threads === null
+              ? t("settings.whisperCpuThreadsAuto", {
+                  threads: updated.default_cpu_threads,
+                })
+              : t("settings.whisperCpuThreadsOption", {
+                  threads: updated.configured_cpu_threads,
+                }),
+        }),
+      });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      console.error("Failed to update whisper CPU threads:", err);
+      setMessage({ type: "error", text: t("settings.whisperCpuThreadsUpdateFailed") });
       setTimeout(() => setMessage(null), 5000);
     } finally {
       setWhisperSwitching(false);
@@ -1062,6 +1097,7 @@ export function Settings() {
       clearTaskModelRouting();
       clearModelCompatibilityPreferences();
       clearStoredWhisperModelId();
+      clearStoredWhisperCpuThreads();
       clearStoredVoicevoxCpuThreads();
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
       setLocalModelState(DEFAULT_LOCAL_MODEL);
@@ -2251,6 +2287,54 @@ export function Settings() {
                             : (whisperStatus.selected_model_id ?? getStoredWhisperModelId()) === "large-v3-turbo-q5_0"
                               ? t("settings.whisperModelHintTurbo")
                               : t("settings.whisperModelHintSmall")}
+                      </p>
+                    </div>
+
+                    <div className="border-t border-border pt-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <label
+                          htmlFor="whisper-cpu-threads-select"
+                          className="text-xs font-medium text-foreground"
+                        >
+                          {t("settings.whisperCpuThreadsLabel")}
+                        </label>
+                        <div className="relative min-w-[200px]">
+                          <select
+                            id="whisper-cpu-threads-select"
+                            value={
+                              whisperStatus.configured_cpu_threads === null
+                                ? "auto"
+                                : String(whisperStatus.configured_cpu_threads)
+                            }
+                            onChange={(e) => void handleWhisperCpuThreadsChange(e.target.value)}
+                            disabled={whisperDownloading || whisperDeleting || whisperSwitching}
+                            className="h-8 w-full appearance-none rounded-md border border-input bg-background pl-2.5 pr-8 text-xs text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <option value="auto">
+                              {t("settings.whisperCpuThreadsAuto", {
+                                threads: whisperStatus.default_cpu_threads,
+                              })}
+                            </option>
+                            {Array.from(
+                              {
+                                length:
+                                  whisperStatus.logical_cpu_cores >= 2
+                                    ? whisperStatus.logical_cpu_cores - 1
+                                    : 1,
+                              },
+                              (_, index) =>
+                                whisperStatus.logical_cpu_cores >= 2 ? index + 2 : 1
+                            ).map((threads) => (
+                              <option key={threads} value={String(threads)}>
+                                {t("settings.whisperCpuThreadsOption", { threads })}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground/80" />
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings.whisperCpuThreadsHint")}
                       </p>
                     </div>
 

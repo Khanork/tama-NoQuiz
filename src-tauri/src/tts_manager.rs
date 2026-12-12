@@ -361,7 +361,7 @@ fn voicevox_engine_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 // ── CPU core detection & VOICEVOX thread configuration ──────────────
 
-fn logical_cpu_cores() -> u32 {
+pub(crate) fn logical_cpu_cores() -> u32 {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
         .unwrap_or(4)
@@ -524,7 +524,7 @@ fn detect_physical_cpu_cores_uncached() -> u32 {
         .clamp(1, logical)
 }
 
-fn detect_physical_cpu_cores() -> u32 {
+pub(crate) fn detect_physical_cpu_cores() -> u32 {
     static PHYSICAL_CORES: OnceLock<u32> = OnceLock::new();
     *PHYSICAL_CORES.get_or_init(detect_physical_cpu_cores_uncached)
 }
@@ -542,12 +542,12 @@ fn resolve_voicevox_cpu_threads(
     }
 }
 
-fn read_cpu_threads_from_file(path: &Path) -> Option<u32> {
+pub(crate) fn read_cpu_threads_from_file(path: &Path) -> Option<u32> {
     let raw = std::fs::read_to_string(path).ok()?;
     raw.trim().parse::<u32>().ok().filter(|&n| n > 0)
 }
 
-fn write_cpu_threads_to_file(path: &Path, threads: Option<u32>) -> Result<(), String> {
+pub(crate) fn write_cpu_threads_to_file(path: &Path, threads: Option<u32>) -> Result<(), String> {
     match threads.filter(|&n| n > 0) {
         Some(n) => {
             if let Some(parent) = path.parent() {

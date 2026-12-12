@@ -12,6 +12,7 @@ export const WHISPER_MODEL_IDS: readonly WhisperModelId[] = [
 export const DEFAULT_WHISPER_MODEL_ID: WhisperModelId = "small";
 
 const WHISPER_MODEL_KEY = "tama_whisper_model";
+const WHISPER_CPU_THREADS_KEY = "tama_whisper_cpu_threads";
 
 export function isWhisperModelId(value: unknown): value is WhisperModelId {
   return (
@@ -33,6 +34,30 @@ export function clearStoredWhisperModelId(): void {
   localStorage.removeItem(WHISPER_MODEL_KEY);
 }
 
+/**
+ * Stored manual override for local Whisper CPU threads.
+ * Returns `null` for Auto (`(logical - physical - 1).clamp(min(2, physical), physical)`).
+ */
+export function getStoredWhisperCpuThreads(): number | null {
+  const raw = localStorage.getItem(WHISPER_CPU_THREADS_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
+export function setStoredWhisperCpuThreads(threads: number | null): void {
+  if (threads === null || !Number.isInteger(threads) || threads < 1) {
+    localStorage.removeItem(WHISPER_CPU_THREADS_KEY);
+  } else {
+    localStorage.setItem(WHISPER_CPU_THREADS_KEY, String(threads));
+  }
+}
+
+export function clearStoredWhisperCpuThreads(): void {
+  localStorage.removeItem(WHISPER_CPU_THREADS_KEY);
+}
+
 export interface WhisperModelStatus {
   loaded: boolean;
   model_exists: boolean;
@@ -43,6 +68,11 @@ export interface WhisperModelStatus {
   loaded_model_id: WhisperModelId | null;
   backend: string;
   vulkan_compiled: boolean;
+  configured_cpu_threads: number | null;
+  effective_cpu_threads: number;
+  default_cpu_threads: number;
+  physical_cpu_cores: number;
+  logical_cpu_cores: number;
 }
 
 export interface WhisperModelInfo {
@@ -80,6 +110,7 @@ export async function getWhisperModelStatus(): Promise<WhisperModelStatus> {
   if (isWhisperModelId(status.selected_model_id)) {
     setStoredWhisperModelId(status.selected_model_id);
   }
+  setStoredWhisperCpuThreads(status.configured_cpu_threads ?? null);
   return status;
 }
 
@@ -96,6 +127,18 @@ export async function setWhisperModel(
     modelId,
     autoLoad,
   });
+  window.dispatchEvent(new Event("tama-config-changed"));
+  return status;
+}
+
+export async function setWhisperCpuThreads(
+  threads: number | null
+): Promise<WhisperModelStatus> {
+  setStoredWhisperCpuThreads(threads);
+  const status = await invoke<WhisperModelStatus>("set_whisper_cpu_threads", {
+    threads,
+  });
+  setStoredWhisperCpuThreads(status.configured_cpu_threads ?? null);
   window.dispatchEvent(new Event("tama-config-changed"));
   return status;
 }

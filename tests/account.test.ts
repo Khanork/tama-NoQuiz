@@ -71,6 +71,7 @@ describe("account.ts", () => {
     expect(validated.preferences.localToolsEnabled).toBeUndefined();
     expect(validated.preferences.taskModelRouting).toBeUndefined();
     expect(validated.preferences.whisperModel).toBeUndefined();
+    expect(validated.preferences.whisperCpuThreads).toBeUndefined();
     expect(validated.preferences.voicevoxCpuThreads).toBeUndefined();
   });
 
@@ -81,6 +82,7 @@ describe("account.ts", () => {
       voiceInputMode: "push-to-talk",
       localToolsEnabled: true,
       whisperModel: "small-q5_1",
+      whisperCpuThreads: 3,
       voicevoxCpuThreads: 4,
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
@@ -93,6 +95,7 @@ describe("account.ts", () => {
     expect(validated.preferences.voiceInputMode).toBe("push-to-talk");
     expect(validated.preferences.localToolsEnabled).toBe(true);
     expect(validated.preferences.whisperModel).toBe("small-q5_1");
+    expect(validated.preferences.whisperCpuThreads).toBe(3);
     expect(validated.preferences.voicevoxCpuThreads).toBe(4);
     expect(validated.preferences.taskModelRouting).toEqual({
       feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
@@ -133,6 +136,10 @@ describe("account.ts", () => {
     const badVoicevoxThreads = makeLegacyBackupObject();
     Object.assign(badVoicevoxThreads.preferences, { voicevoxCpuThreads: 0 });
     expect(() => validateAccountBundle(badVoicevoxThreads)).toThrow(/missing required/i);
+
+    const badWhisperThreads = makeLegacyBackupObject();
+    Object.assign(badWhisperThreads.preferences, { whisperCpuThreads: -2 });
+    expect(() => validateAccountBundle(badWhisperThreads)).toThrow(/missing required/i);
   });
 
   it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
@@ -160,6 +167,7 @@ describe("account.ts", () => {
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
       whisperModel: "base",
+      whisperCpuThreads: 3,
       voiceInputMode: "push-to-talk",
     });
 
@@ -186,6 +194,7 @@ describe("account.ts", () => {
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
       whisperModel: "base",
+      whisperCpuThreads: 3,
       voiceInputMode: "push-to-talk",
     });
 
@@ -195,6 +204,7 @@ describe("account.ts", () => {
     expect(afterLegacyRestore.localToolsEnabled).toBe(false);
     expect(afterLegacyRestore.taskModelRouting).toBeUndefined();
     expect(afterLegacyRestore.whisperModel).toBe("small");
+    expect(afterLegacyRestore.whisperCpuThreads).toBeNull();
     expect(afterLegacyRestore.voicevoxCpuThreads).toBeNull();
   });
 });

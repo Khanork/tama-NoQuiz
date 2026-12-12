@@ -332,6 +332,7 @@ export interface AccountPreferences {
   sbv2BaseUrl: string;
   transcriptionEngine: "local" | "openai";
   whisperModel?: WhisperModelId;
+  whisperCpuThreads?: number | null;
   voiceInputMode?: "automatic" | "push-to-talk";
 }
 

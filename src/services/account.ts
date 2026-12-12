@@ -57,10 +57,14 @@ import {
 } from "@/services/tts";
 import { getTranscriptionEngine, setTranscriptionEngine } from "@/services/transcription";
 import {
+  clearStoredWhisperCpuThreads,
   DEFAULT_WHISPER_MODEL_ID,
+  getStoredWhisperCpuThreads,
   getStoredWhisperModelId,
   isWhisperModelId,
+  setStoredWhisperCpuThreads,
   setStoredWhisperModelId,
+  setWhisperCpuThreads,
   setWhisperModel,
 } from "@/services/whisper-local";
 import { getVoiceInputMode, setVoiceInputMode } from "@/services/voice-input";
@@ -380,6 +384,11 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     isString(value.sbv2BaseUrl) &&
     (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
     (value.whisperModel === undefined || isWhisperModelId(value.whisperModel)) &&
+    (value.whisperCpuThreads === undefined ||
+      value.whisperCpuThreads === null ||
+      (isNumber(value.whisperCpuThreads) &&
+        Number.isInteger(value.whisperCpuThreads) &&
+        value.whisperCpuThreads >= 1)) &&
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
       value.voiceInputMode === "push-to-talk")
@@ -451,6 +460,7 @@ export function getAccountPreferences(): AccountPreferences {
     sbv2BaseUrl: getSBV2BaseUrl(),
     transcriptionEngine: getTranscriptionEngine(),
     whisperModel: getStoredWhisperModelId(),
+    whisperCpuThreads: getStoredWhisperCpuThreads(),
     voiceInputMode: getVoiceInputMode(),
   };
 }
@@ -495,8 +505,15 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
   setTranscriptionEngine(preferences.transcriptionEngine);
   const targetWhisperModel = preferences.whisperModel ?? DEFAULT_WHISPER_MODEL_ID;
   setStoredWhisperModelId(targetWhisperModel);
+  const targetWhisperThreads = preferences.whisperCpuThreads ?? null;
+  if (targetWhisperThreads === null) {
+    clearStoredWhisperCpuThreads();
+  } else {
+    setStoredWhisperCpuThreads(targetWhisperThreads);
+  }
   if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     void setWhisperModel(targetWhisperModel, true).catch(() => {});
+    void setWhisperCpuThreads(targetWhisperThreads).catch(() => {});
   }
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
