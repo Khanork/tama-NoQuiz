@@ -6,10 +6,18 @@ interface FlashcardProps {
   item: VocabItem;
   flipped: boolean;
   onFlipChange: (isBack: boolean) => void;
+  /** Pre-initialized TTS availability from parent so changing cards does not re-probe TTS. */
+  ttsAvailable?: boolean;
 }
 
-export function Flashcard({ item, flipped, onFlipChange }: FlashcardProps) {
-  const [ttsAvailable, setTtsAvailable] = useState(false);
+export function Flashcard({
+  item,
+  flipped,
+  onFlipChange,
+  ttsAvailable: externalTtsAvailable,
+}: FlashcardProps) {
+  const [fallbackTtsAvailable, setFallbackTtsAvailable] = useState(false);
+  const ttsAvailable = externalTtsAvailable ?? fallbackTtsAvailable;
 
   const handleFlip = useCallback(() => {
     const next = !flipped;
@@ -31,28 +39,34 @@ export function Flashcard({ item, flipped, onFlipChange }: FlashcardProps) {
   const currentAudioText = flipped ? backAudioText : item.word;
 
   useEffect(() => {
+    if (externalTtsAvailable !== undefined) {
+      return () => {
+        stopCurrentAudio();
+      };
+    }
+
     let cancelled = false;
 
     async function prepareAudio() {
       try {
         const result = await initializeTTS();
         if (cancelled) return;
-        setTtsAvailable(result.available);
+        setFallbackTtsAvailable(result.available);
       } catch (error) {
         if (!cancelled) {
           console.error("Failed to initialize flashcard audio:", error);
-          setTtsAvailable(false);
+          setFallbackTtsAvailable(false);
         }
       }
     }
 
-    prepareAudio();
+    void prepareAudio();
 
     return () => {
       cancelled = true;
       stopCurrentAudio();
     };
-  }, []);
+  }, [externalTtsAvailable]);
 
   useEffect(() => {
     if (!ttsAvailable) return;

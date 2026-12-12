@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,7 @@ import {
   inferVocabRepetitions,
   reviewVocabItem,
 } from "@/services/srs";
+import { initializeTTS, stopCurrentAudio } from "@/services/tts";
 import type { SenseiFlashcardResult, SenseiViewContext, VocabItem, SRSRating } from "@/types";
 import { BookOpenText, ChevronDown, CircleCheckBig, Download, PartyPopper } from "lucide-react";
 
@@ -264,9 +266,57 @@ function ReviewTab({
   const [isAnswerVisible, setIsAnswerVisible] = useState(false);
   const [hasRevealedCurrentCard, setHasRevealedCurrentCard] = useState(false);
   const [isRating, setIsRating] = useState(false);
+  const [ttsAvailable, setTtsAvailable] = useState(false);
   const isRatingRef = useRef(false);
   const reviewStartedAtRef = useRef<number | null>(null);
   const sessionSavedRef = useRef(false);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenVoicevox: UnlistenFn | undefined;
+
+    const refreshTTS = async () => {
+      try {
+        const result = await initializeTTS();
+        if (!disposed) {
+          setTtsAvailable(result.available);
+        }
+      } catch (error) {
+        if (!disposed) {
+          console.error("Failed to initialize flashcard audio:", error);
+          setTtsAvailable(false);
+        }
+      }
+    };
+
+    void refreshTTS();
+
+    const onEngineChanged = () => {
+      void refreshTTS();
+    };
+    window.addEventListener("tts-engine-changed", onEngineChanged);
+
+    listen("voicevox-status-changed", () => {
+      if (!disposed) {
+        void refreshTTS();
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenVoicevox = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("tts-engine-changed", onEngineChanged);
+      unlistenVoicevox?.();
+      stopCurrentAudio();
+    };
+  }, []);
 
   useEffect(() => {
     getDueVocabulary().then((due) => {
@@ -473,6 +523,7 @@ function ReviewTab({
             item={currentCard}
             flipped={isAnswerVisible}
             onFlipChange={setIsAnswerVisible}
+            ttsAvailable={ttsAvailable}
           />
         )}
       </div>
