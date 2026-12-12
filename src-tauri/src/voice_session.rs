@@ -60,12 +60,30 @@ struct AmplitudePayload {
     level: f32,
 }
 
+#[derive(Clone, Serialize)]
+struct TranscriptionPayload {
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ErrorPayload {
+    message: String,
+}
+
+enum SegmentSink {
+    /// Keep PCM inside Rust and transcribe directly via the reusable local WhisperState.
+    LocalWhisper(tokio::sync::mpsc::UnboundedSender<Vec<f32>>),
+    /// Cloud transcription path (e.g. OpenAI Whisper API): emit Base64 PCM to the WebView.
+    WebViewBase64,
+}
+
 // ── Managed state ───────────────────────────────────────────────────────────
 
 pub struct VoiceSessionState {
     handle: Mutex<Option<SessionHandle>>,
     paused: Arc<AtomicBool>,
     push_to_talk_active: Arc<AtomicBool>,
+    initial_prompt: Arc<Mutex<Option<String>>>,
 }
 
 impl VoiceSessionState {
@@ -74,6 +92,7 @@ impl VoiceSessionState {
             handle: Mutex::new(None),
             paused: Arc::new(AtomicBool::new(false)),
             push_to_talk_active: Arc::new(AtomicBool::new(false)),
+            initial_prompt: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -305,6 +324,7 @@ fn run_worker(
     push_to_talk_active: Arc<AtomicBool>,
     recording_mode: RecordingMode,
     vad_model_path: String,
+    segment_sink: SegmentSink,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
     // -- Open microphone (all on this thread so Stream doesn't cross threads) --
@@ -520,6 +540,7 @@ fn run_worker(
                     speech_frame_count,
                     total_frame_count,
                     recording_mode,
+                    &segment_sink,
                 );
                 speech_frame_count = 0;
                 total_frame_count = 0;
@@ -559,6 +580,7 @@ fn run_worker(
                             speech_frame_count,
                             total_frame_count,
                             recording_mode,
+                            &segment_sink,
                         );
                         speech_frame_count = 0;
                         total_frame_count = 0;
@@ -632,6 +654,7 @@ fn run_worker(
                             speech_frame_count,
                             total_frame_count,
                             recording_mode,
+                            &segment_sink,
                         );
                         speech_frame_count = 0;
                         total_frame_count = 0;
@@ -643,8 +666,8 @@ fn run_worker(
         });
     }
 
-    // Flush remaining speech on shutdown
-    if is_speech && !speech_buf.is_empty() {
+    // Flush remaining speech if the audio stream ended unexpectedly (not on intentional stop)
+    if !shutdown.load(Ordering::Relaxed) && is_speech && !speech_buf.is_empty() {
         resampler.flush(|frame: &[f32]| {
             speech_buf.extend_from_slice(frame);
         });
@@ -658,16 +681,19 @@ fn run_worker(
             speech_frame_count,
             total_frame_count,
             recording_mode,
+            &segment_sink,
         );
     }
 
     // Stream is dropped here, ending capture
     drop(stream);
+    drop(segment_sink);
     log::info!("Voice session worker stopped");
 }
 
 /// End the current speech segment: check speech ratio, emit events, and
-/// forward the PCM audio to the webview for transcription.
+/// either transcribe PCM directly in Rust (local Whisper) or forward Base64 PCM
+/// to the webview (OpenAI Whisper API).
 #[allow(clippy::too_many_arguments)]
 fn finalize_speech(
     app: &AppHandle,
@@ -679,6 +705,7 @@ fn finalize_speech(
     speech_frame_count: u32,
     total_frame_count: u32,
     recording_mode: RecordingMode,
+    segment_sink: &SegmentSink,
 ) {
     *is_speech = false;
 
@@ -708,10 +735,32 @@ fn finalize_speech(
     if speech_dur >= MIN_SPEECH_MS && !speech_buf.is_empty() && has_enough_speech {
         let _ = app.emit("voice-speech-end", EmptyPayload {});
         let audio = std::mem::take(speech_buf);
-        let app2 = app.clone();
-        std::thread::spawn(move || {
-            emit_audio_segment(app2, audio);
-        });
+        match segment_sink {
+            SegmentSink::LocalWhisper(tx) => {
+                let tx_msg = format!(
+                    "Queueing {} PCM samples ({:.1}s) directly for local Whisper (zero Base64)",
+                    audio.len(),
+                    audio.len() as f64 / TARGET_SAMPLE_RATE as f64
+                );
+                log::info!("{}", tx_msg);
+                diag_log(&tx_msg);
+                let _ = app.emit("voice-transcription-start", EmptyPayload {});
+                if tx.send(audio).is_err() {
+                    let _ = app.emit(
+                        "voice-transcription-error",
+                        ErrorPayload {
+                            message: "Local transcription worker closed".to_string(),
+                        },
+                    );
+                }
+            }
+            SegmentSink::WebViewBase64 => {
+                let app2 = app.clone();
+                std::thread::spawn(move || {
+                    emit_audio_segment(app2, audio);
+                });
+            }
+        }
     } else {
         let _ = app.emit("voice-speech-cancelled", EmptyPayload {});
         if !has_enough_speech && total_frame_count > 0 {
@@ -775,7 +824,10 @@ pub async fn start_voice_session(
     app: AppHandle,
     voice_state: State<'_, VoiceSessionState>,
     require_whisper_loaded: Option<bool>,
+    transcribe_locally: Option<bool>,
     recording_mode: Option<RecordingMode>,
+    language: Option<String>,
+    initial_prompt: Option<String>,
     whisper_state: State<'_, WhisperModelState>,
 ) -> Result<(), String> {
     {
@@ -785,7 +837,8 @@ pub async fn start_voice_session(
         }
     }
 
-    let require_whisper_loaded = require_whisper_loaded.unwrap_or(true);
+    let transcribe_locally = transcribe_locally.unwrap_or_else(|| require_whisper_loaded.unwrap_or(true));
+    let require_whisper_loaded = require_whisper_loaded.unwrap_or(transcribe_locally);
     let recording_mode = recording_mode.unwrap_or_default();
     if require_whisper_loaded && !whisper_state.is_loaded() {
         return Err("Whisper model not loaded. Load it first from Settings.".into());
@@ -814,11 +867,61 @@ pub async fn start_voice_session(
     let shutdown = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
-    // Reset paused state on session start
+    // Reset paused / prompt state on session start
     voice_state.paused.store(false, Ordering::SeqCst);
     voice_state
         .push_to_talk_active
         .store(false, Ordering::SeqCst);
+    {
+        let mut prompt_guard = voice_state.initial_prompt.lock().map_err(|e| e.to_string())?;
+        *prompt_guard = initial_prompt;
+    }
+
+    let segment_sink = if transcribe_locally {
+        let (seg_tx, mut seg_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
+        let task_app = app.clone();
+        let task_shutdown = shutdown.clone();
+        let task_prompt = voice_state.initial_prompt.clone();
+        let task_lang = language.unwrap_or_else(|| "ja".to_string());
+
+        tauri::async_runtime::spawn(async move {
+            while let Some(audio) = seg_rx.recv().await {
+                if task_shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                let prompt = task_prompt
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let whisper_state = task_app.state::<WhisperModelState>();
+                match crate::whisper::transcribe_pcm(
+                    &whisper_state,
+                    audio,
+                    Some(task_lang.clone()),
+                    prompt,
+                )
+                .await
+                {
+                    Ok(text) => {
+                        if !task_shutdown.load(Ordering::Relaxed) {
+                            let _ = task_app
+                                .emit("voice-transcription", TranscriptionPayload { text });
+                        }
+                    }
+                    Err(message) => {
+                        if !task_shutdown.load(Ordering::Relaxed) {
+                            let _ = task_app
+                                .emit("voice-transcription-error", ErrorPayload { message });
+                        }
+                    }
+                }
+            }
+        });
+
+        SegmentSink::LocalWhisper(seg_tx)
+    } else {
+        SegmentSink::WebViewBase64
+    };
 
     let worker_shutdown = shutdown.clone();
     let worker_paused = voice_state.paused.clone();
@@ -832,6 +935,7 @@ pub async fn start_voice_session(
             worker_push_to_talk_active,
             recording_mode,
             vad_path_str,
+            segment_sink,
             ready_tx,
         );
     });
@@ -841,7 +945,11 @@ pub async fn start_voice_session(
         .recv_timeout(Duration::from_secs(10))
         .map_err(|_| "Timeout waiting for audio device initialization".to_string())?;
 
-    result?;
+    if let Err(err) = result {
+        shutdown.store(true, Ordering::SeqCst);
+        let _ = worker.join();
+        return Err(err);
+    }
 
     let mut lock = voice_state.handle.lock().map_err(|e| e.to_string())?;
     *lock = Some(SessionHandle {
@@ -849,7 +957,20 @@ pub async fn start_voice_session(
         worker: Some(worker),
     });
 
-    log::info!("Voice session started");
+    log::info!(
+        "Voice session started (transcribe_locally={})",
+        transcribe_locally
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_voice_initial_prompt(
+    voice_state: State<'_, VoiceSessionState>,
+    initial_prompt: Option<String>,
+) -> Result<(), String> {
+    let mut guard = voice_state.initial_prompt.lock().map_err(|e| e.to_string())?;
+    *guard = initial_prompt;
     Ok(())
 }
 

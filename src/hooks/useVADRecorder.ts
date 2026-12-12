@@ -7,6 +7,7 @@ import type { VoiceInputMode } from "@/services/voice-input";
 
 interface UseVADRecorderOptions {
   recordingMode?: VoiceInputMode;
+  initialPrompt?: string;
   onSpeechStart?: () => void;
   onSpeechEnd?: () => void;
   onSpeechCancelled?: () => void;
@@ -46,6 +47,7 @@ export function useVADRecorder(
   options: UseVADRecorderOptions = {}
 ): UseVADRecorderReturn {
   const {
+    initialPrompt,
     onSpeechStart,
     onSpeechEnd,
     onSpeechCancelled,
@@ -79,6 +81,16 @@ export function useVADRecorder(
   const onTranscriptionSettledRef = useRef(onTranscriptionSettled);
   const onAmplitudeRef = useRef(onAmplitude);
   const onErrorRef = useRef(onError);
+  const initialPromptRef = useRef(initialPrompt);
+
+  useEffect(() => {
+    initialPromptRef.current = initialPrompt;
+    if (isListening) {
+      invoke("set_voice_initial_prompt", {
+        initialPrompt: initialPrompt ?? null,
+      }).catch(() => {});
+    }
+  }, [initialPrompt, isListening]);
 
   useEffect(() => {
     onSpeechStartRef.current = onSpeechStart;
@@ -153,6 +165,33 @@ export function useVADRecorder(
         })
       );
 
+      // Local Whisper path: Rust keeps PCM in memory, transcribes directly,
+      // and emits only text/status events (zero Base64 round-trip).
+      unlisteners.push(
+        await listen("voice-transcription-start", () => {
+          onTranscriptionStartRef.current?.();
+        })
+      );
+
+      unlisteners.push(
+        await listen<{ text: string }>("voice-transcription", (event) => {
+          try {
+            onTranscriptionRef.current?.(event.payload.text);
+          } finally {
+            onTranscriptionSettledRef.current?.();
+          }
+        })
+      );
+
+      unlisteners.push(
+        await listen<{ message: string }>("voice-transcription-error", (event) => {
+          setError(event.payload.message);
+          onErrorRef.current?.(event.payload.message);
+          onTranscriptionSettledRef.current?.();
+        })
+      );
+
+      // Cloud Whisper path (OpenAI API): receives Base64 PCM from Rust and calls API.
       unlisteners.push(
         await listen<AudioSegmentPayload>("voice-audio-segment", (event) => {
           onTranscriptionStartRef.current?.();
@@ -160,7 +199,10 @@ export function useVADRecorder(
           const transcriptionJob = transcriptionQueueRef.current.then(async () => {
             try {
               const pcm = base64ToFloat32PCM(event.payload.audioBase64);
-              const text = await transcribeAudio(pcm, { language: "ja" });
+              const text = await transcribeAudio(pcm, {
+                language: "ja",
+                prompt: initialPromptRef.current,
+              });
               onTranscriptionRef.current?.(text);
             } catch (err) {
               const message =
@@ -195,12 +237,15 @@ export function useVADRecorder(
 
       unlistenersRef.current = unlisteners;
 
+      const transcribeLocally = getTranscriptionEngine() === "local";
       const requireWhisperLoaded =
-        options?.requireWhisperLoaded ??
-        getTranscriptionEngine() === "local";
+        options?.requireWhisperLoaded ?? transcribeLocally;
       await invoke("start_voice_session", {
         requireWhisperLoaded,
+        transcribeLocally,
         recordingMode,
+        language: "ja",
+        initialPrompt: initialPromptRef.current ?? null,
       });
 
       isPausedRef.current = false;

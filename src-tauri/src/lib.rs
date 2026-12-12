@@ -362,6 +362,7 @@ pub fn run() {
             voice_session::resume_voice_session,
             voice_session::begin_push_to_talk,
             voice_session::end_push_to_talk,
+            voice_session::set_voice_initial_prompt,
             db::replace_account_bundle,
             db::clear_all_data,
             db::migrate_legacy_local_storage_entry,
