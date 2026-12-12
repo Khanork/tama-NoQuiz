@@ -1,6 +1,5 @@
 import { getAppLocale } from "@/services/app-config";
 import { emitDataChanged } from "@/services/app-events";
-import { formatLocalDate } from "@/services/local-date";
 import { extractJsonObject, parseLooseJsonObject } from "@/services/json-utils";
 import {
   getContextMessages,
@@ -16,19 +15,15 @@ import { getActiveStudyPlan } from "@/services/study-plan";
 import { SENSEI_TOOLS } from "@/services/tools";
 import {
   deleteSenseiThread,
-  getCustomScenarios,
-  getOngoingChats,
-  getQuizzes,
+  getSenseiAccountSummaryData,
   getSenseiThread,
   getSenseiThreads,
-  getSessions,
   getUserProfile,
-  getVocabulary,
   saveQuiz,
   saveSenseiThread,
+  type SenseiAccountSummaryData,
 } from "@/services/storage";
 import type {
-  AccountBundleV1,
   AppLocale,
   Message,
   Quiz,
@@ -36,6 +31,7 @@ import type {
   SenseiRequestContext,
   SenseiThread,
   SenseiViewContext,
+  UserProfile,
 } from "@/types";
 
 const SENSEI_ACTIVE_THREAD_KEY = "tama_sensei_active_thread_id";
@@ -169,25 +165,12 @@ function getCurrentDateTimeBlock(locale: AppLocale): string {
   );
 }
 
-function buildAccountSummary(bundle: Pick<AccountBundleV1, "profile" | "sessions" | "vocabulary" | "ongoingChats" | "customScenarios" | "quizzes"> & {
+function buildAccountSummary(bundle: {
+  profile: UserProfile;
+  summaryData: SenseiAccountSummaryData;
   activeStudyPlan?: Awaited<ReturnType<typeof getActiveStudyPlan>>;
 }): string {
-  const dueCount = bundle.vocabulary.filter((item) => item.next_review <= formatLocalDate()).length;
-  const recentSessions = bundle.sessions.slice(0, 3).map((session) => ({
-    date: session.date,
-    title: session.scenario.title,
-    title_ja: session.scenario.title_ja,
-  }));
-  const activeChats = bundle.ongoingChats.slice(0, 3).map((chat) => ({
-    name: chat.name,
-    persona: chat.persona,
-    lastActiveAt: chat.lastActiveAt,
-  }));
-  const customScenarios = bundle.customScenarios.slice(0, 5).map((scenario) => ({
-    title: scenario.title,
-    title_ja: scenario.title_ja,
-  }));
-  const recentQuizzes = (bundle.quizzes ?? []).slice(0, 5).map((quiz) => ({
+  const recentQuizzes = bundle.summaryData.recentQuizzes.map((quiz) => ({
     title: quiz.title,
     sourcePrompt: quiz.sourcePrompt,
     questionCount: quiz.questions.length,
@@ -213,16 +196,10 @@ function buildAccountSummary(bundle: Pick<AccountBundleV1, "profile" | "sessions
         topicsCovered: bundle.profile.topics_covered,
         totalSessions: bundle.profile.total_sessions,
       },
-      stats: {
-        sessionCount: bundle.sessions.length,
-        vocabularyCount: bundle.vocabulary.length,
-        dueVocabularyCount: dueCount,
-        ongoingChatCount: bundle.ongoingChats.length,
-        customScenarioCount: bundle.customScenarios.length,
-      },
-      recentSessions,
-      activeChats,
-      customScenarios,
+      stats: bundle.summaryData.stats,
+      recentSessions: bundle.summaryData.recentSessions,
+      activeChats: bundle.summaryData.activeChats,
+      customScenarios: bundle.summaryData.customScenarios,
       recentQuizzes,
       activeStudyPlan: bundle.activeStudyPlan
         ? {
@@ -1023,13 +1000,9 @@ export async function sendSenseiUserMessage(
   setActiveSenseiThreadId(pendingThread.id);
   options?.onUserMessageSaved?.(pendingThread);
 
-  const [profile, sessions, vocabulary, ongoingChats, customScenarios, quizzes, activeStudyPlan] = await Promise.all([
+  const [profile, summaryData, activeStudyPlan] = await Promise.all([
     getUserProfile(),
-    getSessions(),
-    getVocabulary(),
-    getOngoingChats(),
-    getCustomScenarios(),
-    getQuizzes(),
+    getSenseiAccountSummaryData(),
     getActiveStudyPlan(),
   ]);
   const senseiTarget = resolveTaskTarget("sensei");
@@ -1039,11 +1012,7 @@ export async function sendSenseiUserMessage(
   const quizRequested = shouldCreateSenseiQuiz(trimmed);
   const accountSummary = buildAccountSummary({
     profile,
-    sessions,
-    vocabulary,
-    ongoingChats,
-    customScenarios,
-    quizzes,
+    summaryData,
     activeStudyPlan,
   });
 

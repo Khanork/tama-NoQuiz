@@ -274,10 +274,6 @@ function rowToSession(row: SessionRow): Session {
   };
 }
 
-function isOngoingChatSession(session: Session): boolean {
-  return session.scenario.id.startsWith("ongoing-chat:");
-}
-
 export async function getSessions(): Promise<Session[]> {
   const d = await getDb();
   const rows = await d.select<SessionRow[]>("SELECT * FROM sessions ORDER BY date DESC");
@@ -321,9 +317,122 @@ export async function insertSessionIfMissing(session: Session): Promise<boolean>
 
 export async function getLastSession(): Promise<Session | null> {
   const d = await getDb();
-  const rows = await d.select<SessionRow[]>("SELECT * FROM sessions ORDER BY date DESC");
-  const sessions = rows.map(rowToSession);
-  return sessions.find((session) => !isOngoingChatSession(session)) ?? null;
+  const rows = await d.select<SessionRow[]>(
+    `SELECT * FROM sessions
+     WHERE COALESCE(json_extract(scenario, '$.id'), '') NOT LIKE 'ongoing-chat:%'
+     ORDER BY date DESC
+     LIMIT 1`
+  );
+  return rows.length > 0 ? rowToSession(rows[0]) : null;
+}
+
+export interface SenseiAccountSummaryData {
+  stats: {
+    sessionCount: number;
+    vocabularyCount: number;
+    dueVocabularyCount: number;
+    ongoingChatCount: number;
+    customScenarioCount: number;
+  };
+  recentSessions: Array<{
+    date: string;
+    title: string;
+    title_ja: string;
+  }>;
+  activeChats: Array<{
+    name: string;
+    persona: string;
+    lastActiveAt: string;
+  }>;
+  customScenarios: Array<{
+    title: string;
+    title_ja: string;
+  }>;
+  recentQuizzes: Quiz[];
+}
+
+interface CountRow {
+  count: number;
+}
+
+interface RecentSessionSummaryRow {
+  date: string;
+  scenario: string;
+}
+
+interface ActiveChatSummaryRow {
+  name: string;
+  persona: string;
+  last_active_at: string;
+}
+
+interface CustomScenarioSummaryRow {
+  title: string;
+  title_ja: string;
+}
+
+/**
+ * Lightweight aggregate query for Sensei account context using SQL COUNT(*) and
+ * bounded LIMIT projections instead of loading entire history tables into memory.
+ */
+export async function getSenseiAccountSummaryData(): Promise<SenseiAccountSummaryData> {
+  const d = await getDb();
+  const today = formatLocalDate();
+
+  const [
+    sessionCountRows,
+    vocabCountRows,
+    dueVocabCountRows,
+    chatCountRows,
+    scenarioCountRows,
+    recentSessionRows,
+    activeChatRows,
+    customScenarioRows,
+    recentQuizRows,
+  ] = await Promise.all([
+    d.select<CountRow[]>("SELECT COUNT(*) AS count FROM sessions"),
+    d.select<CountRow[]>("SELECT COUNT(*) AS count FROM vocab_items"),
+    d.select<CountRow[]>("SELECT COUNT(*) AS count FROM vocab_items WHERE next_review <= $1", [today]),
+    d.select<CountRow[]>("SELECT COUNT(*) AS count FROM ongoing_chats"),
+    d.select<CountRow[]>("SELECT COUNT(*) AS count FROM custom_scenarios"),
+    d.select<RecentSessionSummaryRow[]>("SELECT date, scenario FROM sessions ORDER BY date DESC LIMIT 3"),
+    d.select<ActiveChatSummaryRow[]>(
+      "SELECT name, persona, last_active_at FROM ongoing_chats ORDER BY last_active_at DESC LIMIT 3"
+    ),
+    d.select<CustomScenarioSummaryRow[]>("SELECT title, title_ja FROM custom_scenarios LIMIT 5"),
+    d.select<QuizRow[]>(
+      "SELECT * FROM quizzes ORDER BY datetime(updated_at) DESC, datetime(created_at) DESC LIMIT 5"
+    ),
+  ]);
+
+  const recentSessions = recentSessionRows.map((row) => {
+    const scenario = JSON.parse(row.scenario) as Pick<Scenario, "title" | "title_ja">;
+    return {
+      date: row.date,
+      title: scenario.title,
+      title_ja: scenario.title_ja,
+    };
+  });
+
+  const activeChats = activeChatRows.map((row) => ({
+    name: row.name,
+    persona: row.persona,
+    lastActiveAt: row.last_active_at,
+  }));
+
+  return {
+    stats: {
+      sessionCount: sessionCountRows[0]?.count ?? 0,
+      vocabularyCount: vocabCountRows[0]?.count ?? 0,
+      dueVocabularyCount: dueVocabCountRows[0]?.count ?? 0,
+      ongoingChatCount: chatCountRows[0]?.count ?? 0,
+      customScenarioCount: scenarioCountRows[0]?.count ?? 0,
+    },
+    recentSessions,
+    activeChats,
+    customScenarios: customScenarioRows,
+    recentQuizzes: recentQuizRows.map(rowToQuiz),
+  };
 }
 
 // ── Flashcard Review Sessions ───────────────────────────────────────

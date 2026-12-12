@@ -1158,4 +1158,74 @@ mod tests {
             pool.close().await;
         });
     }
+
+    #[test]
+    fn sql_limit_and_count_queries_work_with_json_extract() {
+        run_async(async {
+            let tmp = TempDb::new("limit_count_json_extract");
+            let pool = setup_test_pool(&tmp.path).await;
+
+            // Insert an older regular scenario session and a newer ongoing-chat session
+            sqlx::query(
+                "INSERT INTO sessions (id, date, scenario, messages, feedback, duration_seconds, run_mode)
+                 VALUES (?1, ?2, ?3, '[]', NULL, 60, 'conversation')",
+            )
+            .bind("s-scenario")
+            .bind("2026-02-01T10:00:00Z")
+            .bind(r#"{"id":"cafe-order","title":"Cafe","title_ja":"カフェ"}"#)
+            .execute(&pool)
+            .await
+            .expect("insert scenario session");
+
+            sqlx::query(
+                "INSERT INTO sessions (id, date, scenario, messages, feedback, duration_seconds, run_mode)
+                 VALUES (?1, ?2, ?3, '[]', NULL, 30, 'conversation')",
+            )
+            .bind("s-ongoing")
+            .bind("2026-02-02T10:00:00Z")
+            .bind(r#"{"id":"ongoing-chat:abc","title":"Tanaka","title_ja":"田中"}"#)
+            .execute(&pool)
+            .await
+            .expect("insert ongoing session");
+
+            // Mirrors storage.ts::getLastSession()
+            let last_id: Option<String> = sqlx::query(
+                "SELECT id FROM sessions
+                 WHERE COALESCE(json_extract(scenario, '$.id'), '') NOT LIKE 'ongoing-chat:%'
+                 ORDER BY date DESC
+                 LIMIT 1",
+            )
+            .fetch_optional(&pool)
+            .await
+            .expect("query last scenario session")
+            .map(|row| row.get(0));
+            assert_eq!(last_id.as_deref(), Some("s-scenario"));
+
+            // Mirrors storage.ts::getSenseiAccountSummaryData()
+            let total_sessions: i64 = sqlx::query("SELECT COUNT(*) FROM sessions")
+                .fetch_one(&pool)
+                .await
+                .expect("count sessions")
+                .get(0);
+            assert_eq!(total_sessions, 2);
+
+            let recent_dates: Vec<String> =
+                sqlx::query("SELECT date FROM sessions ORDER BY date DESC LIMIT 3")
+                    .fetch_all(&pool)
+                    .await
+                    .expect("recent sessions")
+                    .into_iter()
+                    .map(|r| r.get(0))
+                    .collect();
+            assert_eq!(
+                recent_dates,
+                vec![
+                    "2026-02-02T10:00:00Z".to_string(),
+                    "2026-02-01T10:00:00Z".to_string(),
+                ]
+            );
+
+            pool.close().await;
+        });
+    }
 }
