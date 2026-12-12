@@ -134,6 +134,7 @@ const STORAGE_KEY_ENGINE = "tama_tts_engine";
 const STORAGE_KEY_VOICE = "tama_tts_voice_id";
 const STORAGE_KEY_SBV2_URL = "tama_sbv2_url";
 const STORAGE_KEY_SPEECH_RATE = "tama_tts_speech_rate";
+const STORAGE_KEY_VOICEVOX_CPU_THREADS = "tama_voicevox_cpu_threads";
 
 export const DEFAULT_VOICEVOX_SPEAKER_NAME = "琴詠ニア";
 export const DEFAULT_VOICEVOX_STYLE_NAME = "ノーマル";
@@ -188,6 +189,30 @@ export function getSBV2BaseUrl(): string {
 
 export function setSBV2BaseUrl(url: string): void {
   localStorage.setItem(STORAGE_KEY_SBV2_URL, url);
+}
+
+/**
+ * Stored manual override for VOICEVOX `--cpu_num_threads`.
+ * Returns `null` for Auto (physical CPU core count detected by the Rust backend).
+ */
+export function getStoredVoicevoxCpuThreads(): number | null {
+  const raw = localStorage.getItem(STORAGE_KEY_VOICEVOX_CPU_THREADS);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
+export function setStoredVoicevoxCpuThreads(threads: number | null): void {
+  if (threads === null || !Number.isInteger(threads) || threads < 1) {
+    localStorage.removeItem(STORAGE_KEY_VOICEVOX_CPU_THREADS);
+  } else {
+    localStorage.setItem(STORAGE_KEY_VOICEVOX_CPU_THREADS, String(threads));
+  }
+}
+
+export function clearStoredVoicevoxCpuThreads(): void {
+  localStorage.removeItem(STORAGE_KEY_VOICEVOX_CPU_THREADS);
 }
 
 // ── Engine registry ────────────────────────────────────

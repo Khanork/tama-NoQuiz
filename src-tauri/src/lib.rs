@@ -359,6 +359,7 @@ pub fn run() {
             tts_manager::voicevox_status,
             tts_manager::start_voicevox,
             tts_manager::stop_voicevox,
+            tts_manager::set_voicevox_cpu_threads,
             tts_manager::download_voicevox,
             tts_manager::cancel_voicevox_download,
             tts_manager::sbv2_status,

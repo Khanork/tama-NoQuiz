@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -12,6 +13,7 @@ use std::os::windows::process::CommandExt;
 
 const VOICEVOX_PORT: u16 = 50021;
 const VOICEVOX_VERSION: &str = "0.25.1";
+const VOICEVOX_CPU_THREADS_FILE: &str = "cpu_num_threads.txt";
 const SBV2_ENV_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(target_os = "windows")]
@@ -121,6 +123,7 @@ struct CachedSbv2Env {
 
 pub struct TTSProcessState {
     voicevox_process: Mutex<Option<ManagedProcess>>,
+    voicevox_launched_threads: Mutex<Option<u32>>,
     sbv2_process: Mutex<Option<ManagedProcess>>,
     voicevox_downloading: AtomicBool,
     voicevox_download_cancelled: AtomicBool,
@@ -131,6 +134,7 @@ impl TTSProcessState {
     pub fn new() -> Self {
         Self {
             voicevox_process: Mutex::new(None),
+            voicevox_launched_threads: Mutex::new(None),
             sbv2_process: Mutex::new(None),
             voicevox_downloading: AtomicBool::new(false),
             voicevox_download_cancelled: AtomicBool::new(false),
@@ -214,6 +218,11 @@ pub struct VoicevoxStatus {
     managed_by_us: bool,
     can_download: bool,
     platform: String,
+    configured_cpu_threads: Option<u32>,
+    effective_cpu_threads: u32,
+    physical_cpu_cores: u32,
+    logical_cpu_cores: u32,
+    running_cpu_threads: Option<u32>,
     download: VoicevoxDownloadState,
 }
 
@@ -246,6 +255,9 @@ pub fn shutdown(state: &TTSProcessState) {
             log::info!("Shutting down managed VOICEVOX (pid {:?})", pid);
             let _ = process.stop();
         }
+    }
+    if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+        *guard = None;
     }
     if let Ok(mut guard) = state.sbv2_process.lock() {
         if let Some(mut process) = guard.take() {
@@ -345,6 +357,229 @@ fn voicevox_engine_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|e| format!("Failed to get app data dir: {e}"))?;
     Ok(data_dir.join("engines").join("voicevox"))
+}
+
+// ── CPU core detection & VOICEVOX thread configuration ──────────────
+
+fn logical_cpu_cores() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4)
+        .max(1)
+}
+
+fn parse_linux_cpuinfo_physical_cores(content: &str) -> Option<u32> {
+    let mut pairs: HashSet<(u32, u32)> = HashSet::new();
+    let mut physical_ids: HashSet<u32> = HashSet::new();
+    let mut cpu_cores_per_socket: Option<u32> = None;
+
+    let mut cur_phys: Option<u32> = None;
+    let mut cur_core: Option<u32> = None;
+
+    let flush_block = |phys: &mut Option<u32>,
+                       core: &mut Option<u32>,
+                       pairs: &mut HashSet<(u32, u32)>,
+                       physical_ids: &mut HashSet<u32>| {
+        if let Some(p) = *phys {
+            physical_ids.insert(p);
+        }
+        if let Some(c) = *core {
+            pairs.insert((phys.unwrap_or(0), c));
+        }
+        *phys = None;
+        *core = None;
+    };
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush_block(&mut cur_phys, &mut cur_core, &mut pairs, &mut physical_ids);
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "physical id" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    cur_phys = Some(n);
+                }
+            }
+            "core id" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    cur_core = Some(n);
+                }
+            }
+            "cpu cores" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    if n > 0 {
+                        cpu_cores_per_socket = Some(n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush_block(&mut cur_phys, &mut cur_core, &mut pairs, &mut physical_ids);
+
+    if !pairs.is_empty() {
+        return Some(pairs.len() as u32);
+    }
+    if let Some(cores) = cpu_cores_per_socket {
+        let sockets = (physical_ids.len() as u32).max(1);
+        return Some(cores.saturating_mul(sockets));
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_sysfs_physical_cores() -> Option<u32> {
+    let entries = std::fs::read_dir("/sys/devices/system/cpu").ok()?;
+    let mut pairs: HashSet<(u32, u32)> = HashSet::new();
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(suffix) = name_str.strip_prefix("cpu") else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+
+        let topo = entry.path().join("topology");
+        let core_id = std::fs::read_to_string(topo.join("core_id"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let Some(core_id) = core_id else {
+            continue;
+        };
+        let pkg_id = std::fs::read_to_string(topo.join("physical_package_id"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        pairs.insert((pkg_id, core_id));
+    }
+
+    if pairs.is_empty() {
+        None
+    } else {
+        Some(pairs.len() as u32)
+    }
+}
+
+fn detect_physical_cpu_cores_uncached() -> u32 {
+    let logical = logical_cpu_cores();
+
+    let detected: Option<u32> = {
+        #[cfg(target_os = "linux")]
+        {
+            detect_linux_sysfs_physical_cores().or_else(|| {
+                std::fs::read_to_string("/proc/cpuinfo")
+                    .ok()
+                    .and_then(|s| parse_linux_cpuinfo_physical_cores(&s))
+            })
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("sysctl")
+                .args(["-n", "hw.physicalcpu"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum",
+            ]);
+            configure_background_command(&mut cmd);
+            cmd.output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            None
+        }
+    };
+
+    let fallback = if logical >= 2 { logical / 2 } else { 1 };
+    detected
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback)
+        .clamp(1, logical)
+}
+
+fn detect_physical_cpu_cores() -> u32 {
+    static PHYSICAL_CORES: OnceLock<u32> = OnceLock::new();
+    *PHYSICAL_CORES.get_or_init(detect_physical_cpu_cores_uncached)
+}
+
+fn resolve_voicevox_cpu_threads(
+    configured: Option<u32>,
+    physical_cores: u32,
+    logical_cores: u32,
+) -> u32 {
+    let max_threads = logical_cores.max(1);
+    let default_threads = physical_cores.clamp(1, max_threads);
+    match configured {
+        Some(n) if n > 0 => n.clamp(1, max_threads),
+        _ => default_threads,
+    }
+}
+
+fn read_cpu_threads_from_file(path: &Path) -> Option<u32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    raw.trim().parse::<u32>().ok().filter(|&n| n > 0)
+}
+
+fn write_cpu_threads_to_file(path: &Path, threads: Option<u32>) -> Result<(), String> {
+    match threads.filter(|&n| n > 0) {
+        Some(n) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create VOICEVOX config dir: {e}"))?;
+            }
+            std::fs::write(path, n.to_string())
+                .map_err(|e| format!("Failed to save VOICEVOX CPU thread setting: {e}"))
+        }
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Failed to clear VOICEVOX CPU thread setting: {e}")),
+        },
+    }
+}
+
+fn voicevox_cpu_threads_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(voicevox_engine_data_dir(app)?.join(VOICEVOX_CPU_THREADS_FILE))
+}
+
+fn read_configured_voicevox_cpu_threads(app: &AppHandle) -> Option<u32> {
+    let path = voicevox_cpu_threads_file(app).ok()?;
+    read_cpu_threads_from_file(&path).map(|n| n.clamp(1, logical_cpu_cores()))
+}
+
+fn voicevox_thread_settings(app: &AppHandle) -> (Option<u32>, u32, u32, u32) {
+    let logical = logical_cpu_cores();
+    let physical = detect_physical_cpu_cores();
+    let configured = read_configured_voicevox_cpu_threads(app);
+    let effective = resolve_voicevox_cpu_threads(configured, physical, logical);
+    (configured, effective, physical, logical)
 }
 
 // ── VOICEVOX path discovery ─────────────────────────────────────────
@@ -452,7 +687,10 @@ fn is_macos_app_bundle(path: &Path) -> bool {
         && (path.extension().is_some_and(|e| e == "app") || path.to_string_lossy().contains(".app"))
 }
 
-fn spawn_voicevox_process(voicevox_path: &Path) -> Result<(Child, bool), String> {
+fn spawn_voicevox_process(
+    voicevox_path: &Path,
+    cpu_num_threads: u32,
+) -> Result<(Child, bool), String> {
     if is_macos_app_bundle(voicevox_path) {
         let mut cmd = Command::new("open");
         cmd.args([
@@ -472,9 +710,12 @@ fn spawn_voicevox_process(voicevox_path: &Path) -> Result<(Child, bool), String>
         .parent()
         .ok_or("Invalid engine path")?
         .to_path_buf();
+    let threads_arg = cpu_num_threads.max(1).to_string();
 
     let mut cmd = Command::new(voicevox_path);
-    cmd.args(["--host", "127.0.0.1"]).current_dir(&engine_dir);
+    cmd.args(["--host", "127.0.0.1", "--cpu_num_threads", &threads_arg])
+        .env("VV_CPU_NUM_THREADS", &threads_arg)
+        .current_dir(&engine_dir);
 
     #[cfg(target_os = "macos")]
     {
@@ -563,27 +804,39 @@ pub async fn auto_start_voicevox(app: &AppHandle) {
         }
     };
 
+    let (_, cpu_threads, _, _) = voicevox_thread_settings(app);
     eprintln!(
-        "[tama] Auto-starting VOICEVOX from: {}",
+        "[tama] Auto-starting VOICEVOX from: {} (--cpu_num_threads={cpu_threads})",
         voicevox_path.display()
     );
 
-    match spawn_voicevox_process(&voicevox_path) {
+    match spawn_voicevox_process(&voicevox_path, cpu_threads) {
         Ok((mut child, launched_via_open)) => {
             let state = app.state::<TTSProcessState>();
             if launched_via_open {
                 let _ = child.wait();
                 replace_managed_process(&state.voicevox_process, None);
+                if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+                    *guard = None;
+                }
             } else {
                 replace_managed_process(
                     &state.voicevox_process,
                     Some(ManagedProcess::Child(child)),
                 );
+                if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+                    *guard = Some(cpu_threads);
+                }
             }
 
             match wait_for_voicevox_ready(app, &state, launched_via_open).await {
                 Ok(()) => eprintln!("[tama] VOICEVOX auto-started successfully"),
-                Err(e) => eprintln!("[tama] {e}"),
+                Err(e) => {
+                    if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+                        *guard = None;
+                    }
+                    eprintln!("[tama] {e}");
+                }
             }
         }
         Err(e) => {
@@ -953,6 +1206,11 @@ pub async fn voicevox_status(
     let running = is_voicevox_running().await;
     let path = find_voicevox_path(&app);
     let managed_pid = reap_if_exited(&state.voicevox_process);
+    if managed_pid.is_none() {
+        if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+            *guard = None;
+        }
+    }
     let pid = match managed_pid {
         Some(p) => Some(p),
         None if running => tokio::task::spawn_blocking(|| find_pid_on_port(VOICEVOX_PORT))
@@ -963,6 +1221,17 @@ pub async fn voicevox_status(
     let managed = managed_pid.is_some();
     let can_download = get_engine_dir_name() != "unknown";
     let is_downloading = state.voicevox_downloading.load(Ordering::Relaxed);
+    let (configured_cpu_threads, effective_cpu_threads, physical_cpu_cores, logical_cpu_cores) =
+        voicevox_thread_settings(&app);
+    let running_cpu_threads = if managed && running {
+        state
+            .voicevox_launched_threads
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+    } else {
+        None
+    };
 
     Ok(VoicevoxStatus {
         running,
@@ -972,6 +1241,11 @@ pub async fn voicevox_status(
         managed_by_us: managed,
         can_download,
         platform: get_platform_key(),
+        configured_cpu_threads,
+        effective_cpu_threads,
+        physical_cpu_cores,
+        logical_cpu_cores,
+        running_cpu_threads,
         download: VoicevoxDownloadState {
             in_progress: is_downloading,
             status: if is_downloading {
@@ -995,19 +1269,34 @@ pub async fn start_voicevox(
 
     let voicevox_path =
         find_voicevox_path(&app).ok_or("VOICEVOX not found. Use download_voicevox to install.")?;
+    let (_, cpu_threads, _, _) = voicevox_thread_settings(&app);
 
-    log::info!("Starting VOICEVOX from: {}", voicevox_path.display());
+    log::info!(
+        "Starting VOICEVOX from: {} (--cpu_num_threads={cpu_threads})",
+        voicevox_path.display()
+    );
 
-    let (mut child, launched_via_open) = spawn_voicevox_process(&voicevox_path)?;
+    let (mut child, launched_via_open) = spawn_voicevox_process(&voicevox_path, cpu_threads)?;
     if launched_via_open {
         let _ = child.wait();
         replace_managed_process(&state.voicevox_process, None);
+        if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+            *guard = None;
+        }
     } else {
         replace_managed_process(&state.voicevox_process, Some(ManagedProcess::Child(child)));
+        if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+            *guard = Some(cpu_threads);
+        }
     }
 
-    wait_for_voicevox_ready(&app, &state, launched_via_open).await?;
-    log::info!("VOICEVOX started successfully");
+    if let Err(err) = wait_for_voicevox_ready(&app, &state, launched_via_open).await {
+        if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+            *guard = None;
+        }
+        return Err(err);
+    }
+    log::info!("VOICEVOX started successfully (--cpu_num_threads={cpu_threads})");
     Ok(())
 }
 
@@ -1021,6 +1310,9 @@ pub async fn stop_voicevox(
         .lock()
         .map_err(|e| e.to_string())?
         .take();
+    if let Ok(mut guard) = state.voicevox_launched_threads.lock() {
+        *guard = None;
+    }
     if let Some(process) = process {
         tokio::task::spawn_blocking(move || process.stop())
             .await
@@ -1030,6 +1322,36 @@ pub async fn stop_voicevox(
     log::info!("VOICEVOX stopped");
     let _ = app.emit("voicevox-status-changed", false);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn set_voicevox_cpu_threads(
+    app: AppHandle,
+    state: State<'_, TTSProcessState>,
+    threads: Option<u32>,
+    restart_if_running: Option<bool>,
+) -> Result<VoicevoxStatus, String> {
+    let logical = logical_cpu_cores();
+    let normalized = threads.filter(|&n| n > 0).map(|n| n.clamp(1, logical));
+    let config_path = voicevox_cpu_threads_file(&app)?;
+    write_cpu_threads_to_file(&config_path, normalized)?;
+
+    let (_, effective, _, _) = voicevox_thread_settings(&app);
+    let managed_running =
+        reap_if_exited(&state.voicevox_process).is_some() && is_voicevox_running().await;
+    let launched_threads = state
+        .voicevox_launched_threads
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+
+    if restart_if_running.unwrap_or(false) && managed_running && launched_threads != Some(effective)
+    {
+        stop_voicevox(app.clone(), state.clone()).await?;
+        start_voicevox(app.clone(), state.clone()).await?;
+    }
+
+    voicevox_status(app, state).await
 }
 
 /// Official SHA-256 digests for VOICEVOX Engine `0.25.1` `.7z.001` archives,
@@ -1502,5 +1824,103 @@ Active Connections
         }
         assert_eq!(expected_voicevox_sha256("macos-x64"), None);
         assert_eq!(expected_voicevox_sha256("unknown"), None);
+    }
+
+    #[test]
+    fn resolve_voicevox_cpu_threads_defaults_to_physical_cores_and_clamps_overrides() {
+        // Auto (None or Some(0)) uses physical cores
+        assert_eq!(resolve_voicevox_cpu_threads(None, 4, 8), 4);
+        assert_eq!(resolve_voicevox_cpu_threads(Some(0), 4, 8), 4);
+        // Valid explicit overrides
+        assert_eq!(resolve_voicevox_cpu_threads(Some(2), 4, 8), 2);
+        assert_eq!(resolve_voicevox_cpu_threads(Some(6), 4, 8), 6);
+        assert_eq!(resolve_voicevox_cpu_threads(Some(8), 4, 8), 8);
+        // Out-of-bounds overrides clamp to logical cores
+        assert_eq!(resolve_voicevox_cpu_threads(Some(32), 4, 8), 8);
+        // Degenerate inputs stay safe (>= 1)
+        assert_eq!(resolve_voicevox_cpu_threads(None, 0, 8), 1);
+        assert_eq!(resolve_voicevox_cpu_threads(None, 12, 8), 8);
+    }
+
+    #[test]
+    fn parse_linux_cpuinfo_counts_unique_physical_cores() {
+        let ryzen_4c_8t = r#"
+processor	: 0
+physical id	: 0
+core id		: 0
+cpu cores	: 4
+
+processor	: 1
+physical id	: 0
+core id		: 1
+cpu cores	: 4
+
+processor	: 2
+physical id	: 0
+core id		: 2
+cpu cores	: 4
+
+processor	: 3
+physical id	: 0
+core id		: 3
+cpu cores	: 4
+
+processor	: 4
+physical id	: 0
+core id		: 0
+cpu cores	: 4
+
+processor	: 5
+physical id	: 0
+core id		: 1
+cpu cores	: 4
+"#;
+        assert_eq!(parse_linux_cpuinfo_physical_cores(ryzen_4c_8t), Some(4));
+
+        // Dual-socket with identical core ids on each socket
+        let dual_socket = r#"
+processor	: 0
+physical id	: 0
+core id		: 0
+
+processor	: 1
+physical id	: 1
+core id		: 0
+"#;
+        assert_eq!(parse_linux_cpuinfo_physical_cores(dual_socket), Some(2));
+    }
+
+    #[test]
+    fn cpu_threads_file_roundtrip_and_clear() {
+        let dir = std::env::temp_dir().join(format!(
+            "tama-vv-threads-test-{}",
+            std::process::id()
+        ));
+        let path = dir.join("cpu_num_threads.txt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_cpu_threads_from_file(&path), None);
+
+        write_cpu_threads_to_file(&path, Some(4)).expect("write 4");
+        assert_eq!(read_cpu_threads_from_file(&path), Some(4));
+
+        write_cpu_threads_to_file(&path, Some(0)).expect("0 clears to auto");
+        assert_eq!(read_cpu_threads_from_file(&path), None);
+
+        write_cpu_threads_to_file(&path, Some(2)).expect("write 2");
+        assert_eq!(read_cpu_threads_from_file(&path), Some(2));
+
+        write_cpu_threads_to_file(&path, None).expect("None clears to auto");
+        assert_eq!(read_cpu_threads_from_file(&path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detected_physical_cpu_cores_is_within_logical_bounds() {
+        let logical = logical_cpu_cores();
+        let physical = detect_physical_cpu_cores();
+        assert!(physical >= 1);
+        assert!(physical <= logical);
     }
 }

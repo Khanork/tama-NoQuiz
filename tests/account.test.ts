@@ -71,6 +71,7 @@ describe("account.ts", () => {
     expect(validated.preferences.localToolsEnabled).toBeUndefined();
     expect(validated.preferences.taskModelRouting).toBeUndefined();
     expect(validated.preferences.whisperModel).toBeUndefined();
+    expect(validated.preferences.voicevoxCpuThreads).toBeUndefined();
   });
 
   it("accepts modern backups containing repetitions, voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
@@ -80,6 +81,7 @@ describe("account.ts", () => {
       voiceInputMode: "push-to-talk",
       localToolsEnabled: true,
       whisperModel: "small-q5_1",
+      voicevoxCpuThreads: 4,
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
         quiz: { provider: "anthropic" },
@@ -91,6 +93,7 @@ describe("account.ts", () => {
     expect(validated.preferences.voiceInputMode).toBe("push-to-talk");
     expect(validated.preferences.localToolsEnabled).toBe(true);
     expect(validated.preferences.whisperModel).toBe("small-q5_1");
+    expect(validated.preferences.voicevoxCpuThreads).toBe(4);
     expect(validated.preferences.taskModelRouting).toEqual({
       feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
       quiz: { provider: "anthropic" },
@@ -126,6 +129,10 @@ describe("account.ts", () => {
     const badWhisperModel = makeLegacyBackupObject();
     Object.assign(badWhisperModel.preferences, { whisperModel: "huge-v99" });
     expect(() => validateAccountBundle(badWhisperModel)).toThrow(/missing required/i);
+
+    const badVoicevoxThreads = makeLegacyBackupObject();
+    Object.assign(badVoicevoxThreads.preferences, { voicevoxCpuThreads: 0 });
+    expect(() => validateAccountBundle(badVoicevoxThreads)).toThrow(/missing required/i);
   });
 
   it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
@@ -149,6 +156,7 @@ describe("account.ts", () => {
       ttsEngine: "sbv2",
       ttsVoiceId: "0:Speaker:Neutral",
       ttsSpeechRate: 1.2,
+      voicevoxCpuThreads: 4,
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
       whisperModel: "base",
@@ -174,6 +182,7 @@ describe("account.ts", () => {
       ttsEngine: "sbv2",
       ttsVoiceId: "0:Speaker:Neutral",
       ttsSpeechRate: 1.2,
+      voicevoxCpuThreads: 4,
       sbv2BaseUrl: "http://127.0.0.1:5001",
       transcriptionEngine: "openai",
       whisperModel: "base",
@@ -186,5 +195,6 @@ describe("account.ts", () => {
     expect(afterLegacyRestore.localToolsEnabled).toBe(false);
     expect(afterLegacyRestore.taskModelRouting).toBeUndefined();
     expect(afterLegacyRestore.whisperModel).toBe("small");
+    expect(afterLegacyRestore.voicevoxCpuThreads).toBeNull();
   });
 });

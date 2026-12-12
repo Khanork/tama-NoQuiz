@@ -57,6 +57,7 @@ import {
 import {
   type TTSEngineType,
   type VoiceOption,
+  clearStoredVoicevoxCpuThreads,
   getStoredEngineType,
   setStoredEngineType,
   getDefaultVoiceId,
@@ -1059,6 +1060,7 @@ export function Settings() {
       clearTaskModelRouting();
       clearModelCompatibilityPreferences();
       clearStoredWhisperModelId();
+      clearStoredVoicevoxCpuThreads();
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
       setLocalModelState(DEFAULT_LOCAL_MODEL);
       setLocalApiKeyState("");

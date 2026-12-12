@@ -328,6 +328,7 @@ export interface AccountPreferences {
   ttsEngine: "voicevox" | "sbv2";
   ttsVoiceId: string | null;
   ttsSpeechRate?: number;
+  voicevoxCpuThreads?: number | null;
   sbv2BaseUrl: string;
   transcriptionEngine: "local" | "openai";
   whisperModel?: WhisperModelId;

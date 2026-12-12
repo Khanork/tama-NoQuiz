@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import {
   getAppLocale,
   isApiOnboardingDismissed,
@@ -42,14 +43,17 @@ import {
 } from "@/services/storage";
 import {
   clearStoredVoiceId,
+  clearStoredVoicevoxCpuThreads,
   getSBV2BaseUrl,
   getStoredEngineType,
   getStoredSpeechRate,
   getStoredVoiceId,
+  getStoredVoicevoxCpuThreads,
   setSBV2BaseUrl,
   setStoredEngineType,
   setStoredSpeechRate,
   setStoredVoiceId,
+  setStoredVoicevoxCpuThreads,
 } from "@/services/tts";
 import { getTranscriptionEngine, setTranscriptionEngine } from "@/services/transcription";
 import {
@@ -368,6 +372,11 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.ttsEngine === "voicevox" || value.ttsEngine === "sbv2") &&
     (value.ttsVoiceId === null || isString(value.ttsVoiceId)) &&
     (value.ttsSpeechRate === undefined || isNumber(value.ttsSpeechRate)) &&
+    (value.voicevoxCpuThreads === undefined ||
+      value.voicevoxCpuThreads === null ||
+      (isNumber(value.voicevoxCpuThreads) &&
+        Number.isInteger(value.voicevoxCpuThreads) &&
+        value.voicevoxCpuThreads >= 1)) &&
     isString(value.sbv2BaseUrl) &&
     (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
     (value.whisperModel === undefined || isWhisperModelId(value.whisperModel)) &&
@@ -438,6 +447,7 @@ export function getAccountPreferences(): AccountPreferences {
     ttsEngine: getStoredEngineType(),
     ttsVoiceId: getStoredVoiceId(),
     ttsSpeechRate: getStoredSpeechRate(),
+    voicevoxCpuThreads: getStoredVoicevoxCpuThreads(),
     sbv2BaseUrl: getSBV2BaseUrl(),
     transcriptionEngine: getTranscriptionEngine(),
     whisperModel: getStoredWhisperModelId(),
@@ -466,6 +476,19 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
     setStoredVoiceId(preferences.ttsVoiceId);
   } else {
     clearStoredVoiceId();
+  }
+
+  const targetVoicevoxThreads = preferences.voicevoxCpuThreads ?? null;
+  if (targetVoicevoxThreads === null) {
+    clearStoredVoicevoxCpuThreads();
+  } else {
+    setStoredVoicevoxCpuThreads(targetVoicevoxThreads);
+  }
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void invoke("set_voicevox_cpu_threads", {
+      threads: targetVoicevoxThreads,
+      restartIfRunning: false,
+    }).catch(() => {});
   }
 
   setSBV2BaseUrl(preferences.sbv2BaseUrl);

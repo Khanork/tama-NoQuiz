@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ChevronDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { useI18n } from "@/i18n";
+import { setStoredVoicevoxCpuThreads } from "@/services/tts";
 
 interface DownloadState {
   in_progress: boolean;
@@ -25,6 +27,11 @@ interface VoicevoxStatus {
   managed_by_us: boolean;
   can_download: boolean;
   platform: string;
+  configured_cpu_threads: number | null;
+  effective_cpu_threads: number;
+  physical_cpu_cores: number;
+  logical_cpu_cores: number;
+  running_cpu_threads: number | null;
   download: DownloadState;
 }
 
@@ -46,8 +53,11 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
   const [status, setStatus] = useState<VoicevoxStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [actionInProgress, setActionInProgress] = useState<"starting" | "stopping" | "downloading" | null>(null);
+  const [actionInProgress, setActionInProgress] = useState<
+    "starting" | "stopping" | "restarting" | "downloading" | null
+  >(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadState | null>(null);
+  const [externalRestartHint, setExternalRestartHint] = useState(false);
 
   const checkStatus = useCallback(async () => {
     try {
@@ -166,7 +176,38 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
 
     try {
       await invoke("stop_voicevox");
+      setExternalRestartHint(false);
       await checkStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+      setActionInProgress(null);
+    }
+  };
+
+  const handleCpuThreadsChange = async (value: string) => {
+    const nextThreads = value === "auto" ? null : parseInt(value, 10);
+    if (nextThreads !== null && (!Number.isInteger(nextThreads) || nextThreads < 1)) {
+      return;
+    }
+
+    const willRestartManaged = Boolean(status?.running && status?.managed_by_us);
+    setLoading(true);
+    setError(null);
+    if (willRestartManaged) {
+      setActionInProgress("restarting");
+    }
+
+    try {
+      const updated = await invoke<VoicevoxStatus>("set_voicevox_cpu_threads", {
+        threads: nextThreads,
+        restartIfRunning: willRestartManaged,
+      });
+      setStoredVoicevoxCpuThreads(updated.configured_cpu_threads);
+      setStatus(updated);
+      onStatusChange?.(updated.running);
+      setExternalRestartHint(Boolean(updated.running && !updated.managed_by_us));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -333,6 +374,63 @@ export function VoicevoxControl({ onStatusChange, compact = false }: VoicevoxCon
           <p className="text-sm text-muted-foreground text-center">
             {t("voicevox.startingEngine")}
           </p>
+        )}
+
+        {actionInProgress === "restarting" && status && (
+          <p className="text-sm text-muted-foreground text-center">
+            {t("voicevox.cpuThreadsRestarting", {
+              threads: status.effective_cpu_threads,
+            })}
+          </p>
+        )}
+
+        {status && (
+          <div className="border-t border-border pt-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor="voicevox-cpu-threads-select"
+                className="text-xs font-medium text-foreground"
+              >
+                {t("voicevox.cpuThreadsLabel")}
+              </label>
+              <div className="relative min-w-[200px]">
+                <select
+                  id="voicevox-cpu-threads-select"
+                  value={
+                    status.configured_cpu_threads === null
+                      ? "auto"
+                      : String(status.configured_cpu_threads)
+                  }
+                  onChange={(e) => void handleCpuThreadsChange(e.target.value)}
+                  disabled={loading || !!isDownloading}
+                  className="h-8 w-full appearance-none rounded-md border border-input bg-background pl-2.5 pr-8 text-xs text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <option value="auto">
+                    {t("voicevox.cpuThreadsAuto", {
+                      cores: status.physical_cpu_cores,
+                    })}
+                  </option>
+                  {Array.from(
+                    { length: Math.max(1, status.logical_cpu_cores) },
+                    (_, index) => index + 1
+                  ).map((threads) => (
+                    <option key={threads} value={String(threads)}>
+                      {t("voicevox.cpuThreadsOption", { threads })}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground/80" />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t("voicevox.cpuThreadsHint")}
+            </p>
+            {externalRestartHint && status.running && !status.managed_by_us && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t("voicevox.cpuThreadsExternalHint")}
+              </p>
+            )}
+          </div>
         )}
       </CardContent>
     </Card>
