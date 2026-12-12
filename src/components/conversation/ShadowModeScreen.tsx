@@ -7,7 +7,7 @@ import { Progress } from "@/components/ui/progress";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { useI18n } from "@/i18n";
-import { translateJapaneseText } from "@/services/claude";
+import { translateJapaneseText, translateJapaneseTextsBatch } from "@/services/claude";
 import { buildShadowSessionSenseiViewContext } from "@/services/sensei-context";
 import { generateDailyStudyPlan } from "@/services/study-plan";
 import {
@@ -250,37 +250,53 @@ export function ShadowModeScreen({
     setIsTranslatingAll(true);
     missingTurns.forEach(({ index }) => inFlightTranslationKeysRef.current.add(translationKey(index)));
 
-    void Promise.allSettled(
-      missingTurns.map(async ({ turn, index }) => {
-        const translated = await translateJapaneseText(turn.text, locale);
-        return { index, translated };
-      })
-    ).then((results) => {
-      missingTurns.forEach(({ index }) => inFlightTranslationKeysRef.current.delete(translationKey(index)));
-      if (cancelled) {
-        return;
-      }
-
-      const nextTranslations: Record<string, string> = {};
-      const nextErrors: Record<string, string> = {};
-      results.forEach((result, resultIndex) => {
-        const { index } = missingTurns[resultIndex];
-        const key = translationKey(index);
-        if (result.status === "fulfilled") {
-          nextTranslations[key] = result.value.translated;
-        } else {
-          nextErrors[key] = t("message.failedToTranslate");
+    void translateJapaneseTextsBatch(
+      missingTurns.map(({ turn }) => turn.text),
+      locale
+    )
+      .then((translatedLines) => {
+        missingTurns.forEach(({ index }) =>
+          inFlightTranslationKeysRef.current.delete(translationKey(index))
+        );
+        if (cancelled) {
+          return;
         }
-      });
 
-      if (Object.keys(nextTranslations).length > 0) {
-        setTranslations((prev) => ({ ...prev, ...nextTranslations }));
-      }
-      if (Object.keys(nextErrors).length > 0) {
+        const nextTranslations: Record<string, string> = {};
+        const nextErrors: Record<string, string> = {};
+        missingTurns.forEach(({ index }, resultIndex) => {
+          const key = translationKey(index);
+          const translated = translatedLines[resultIndex]?.trim();
+          if (translated) {
+            nextTranslations[key] = translated;
+          } else {
+            nextErrors[key] = t("message.failedToTranslate");
+          }
+        });
+
+        if (Object.keys(nextTranslations).length > 0) {
+          setTranslations((prev) => ({ ...prev, ...nextTranslations }));
+        }
+        if (Object.keys(nextErrors).length > 0) {
+          setTranslationErrors((prev) => ({ ...prev, ...nextErrors }));
+        }
+        setIsTranslatingAll(false);
+      })
+      .catch((err) => {
+        missingTurns.forEach(({ index }) =>
+          inFlightTranslationKeysRef.current.delete(translationKey(index))
+        );
+        if (cancelled) {
+          return;
+        }
+        console.error("Shadow batch translation failed:", err);
+        const nextErrors: Record<string, string> = {};
+        missingTurns.forEach(({ index }) => {
+          nextErrors[translationKey(index)] = t("message.failedToTranslate");
+        });
         setTranslationErrors((prev) => ({ ...prev, ...nextErrors }));
-      }
-      setIsTranslatingAll(false);
-    });
+        setIsTranslatingAll(false);
+      });
 
     return () => {
       cancelled = true;

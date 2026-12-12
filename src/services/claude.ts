@@ -2633,6 +2633,98 @@ export async function translateToEnglish(japaneseText: string): Promise<string> 
   return translateJapaneseText(japaneseText, "en");
 }
 
+const BATCH_TRANSLATION_RESPONSE_SCHEMA: JsonSchemaRequest = {
+  name: "japanese_batch_translations",
+  schema: {
+    type: "object",
+    properties: {
+      translations: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
+    required: ["translations"],
+    additionalProperties: false,
+  },
+};
+
+export function parseBatchTranslationsPayload(
+  raw: string,
+  expectedCount: number
+): string[] | null {
+  try {
+    const parsed = JSON.parse(extractJsonObject(raw)) as Record<string, unknown>;
+    if (!Array.isArray(parsed.translations) || parsed.translations.length !== expectedCount) {
+      return null;
+    }
+    const normalized = parsed.translations.map((entry) =>
+      typeof entry === "string" ? entry.trim() : ""
+    );
+    if (normalized.some((entry) => !entry)) {
+      return null;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Translate multiple Japanese lines in a single structured JSON request so
+ * Shadow Mode does not fire 10-12 parallel LLM requests at once.
+ * Falls back to sequential per-line translation only if the model returns
+ * malformed or misaligned JSON (network/auth errors fail fast).
+ */
+export async function translateJapaneseTextsBatch(
+  japaneseTexts: string[],
+  targetLocale: AppLocale
+): Promise<string[]> {
+  if (japaneseTexts.length === 0) {
+    return [];
+  }
+  if (japaneseTexts.length === 1) {
+    return [await translateJapaneseText(japaneseTexts[0], targetLocale)];
+  }
+
+  const targetLanguage = getTranslationTargetLanguage(targetLocale);
+  const systemPrompt =
+    `You are a Japanese translator. Translate every Japanese string in the provided JSON "lines" array into natural ${targetLanguage}. ` +
+    `Return ONLY a JSON object of the form {"translations": [...]} with exactly ${japaneseTexts.length} strings in the exact same order.`;
+
+  const raw = await callTaskSingleTurn(
+    "chat",
+    systemPrompt,
+    [
+      {
+        id: "batch-translate-request",
+        role: "user",
+        content: JSON.stringify({ lines: japaneseTexts }),
+        timestamp: "",
+      },
+    ],
+    {
+      requestKind: "translation",
+      temperature: 0,
+      responseSchema: BATCH_TRANSLATION_RESPONSE_SCHEMA,
+      subject: "the batch translation",
+      emptyAnthropicError: "No text content in batch translation response",
+    }
+  );
+
+  const parsed = parseBatchTranslationsPayload(raw, japaneseTexts.length);
+  if (parsed) {
+    return parsed;
+  }
+
+  // Model responded but failed to match the exact array length or JSON shape.
+  // Fall back sequentially to avoid overloading local GPUs or cloud rate limits.
+  const results: string[] = [];
+  for (const line of japaneseTexts) {
+    results.push(await translateJapaneseText(line, targetLocale));
+  }
+  return results;
+}
+
 export function validateFeedbackJsonPayload(raw: string): { valid: boolean; errors: string[] } {
   const extracted = extractRawJsonObject(raw);
   const parsed = parseLooseJsonObject(extracted);
