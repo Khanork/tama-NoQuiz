@@ -120,6 +120,14 @@ export function TaskModelRoutingSection({
   const needsAnthropicKey =
     mainProvider !== "anthropic" && routedProviders.has("anthropic") && !hasAnthropicKey;
 
+  const feedbackProvider = routing.feedback?.provider ?? mainProvider;
+  const quizProvider = routing.quiz?.provider ?? mainProvider;
+  const feedbackOrQuizUsesLocal = feedbackProvider === "local" || quizProvider === "local";
+  const effectiveLocalEvalModel =
+    (feedbackProvider === "local" ? routing.feedback?.model : undefined) ||
+    (quizProvider === "local" ? routing.quiz?.model : undefined) ||
+    defaultLocalModel;
+
   return (
     <div className="space-y-3 border-t border-border pt-3">
       <div className="space-y-1">
@@ -192,6 +200,16 @@ export function TaskModelRoutingSection({
           );
         })}
       </div>
+
+      {feedbackOrQuizUsesLocal && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+          <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+            {t("settings.taskRoutingLocalSmallModelNotice", {
+              model: effectiveLocalEvalModel,
+            })}
+          </p>
+        </div>
+      )}
 
       {needsOpenRouterKey && (
         <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
