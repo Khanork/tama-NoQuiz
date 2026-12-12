@@ -110,6 +110,7 @@ import {
   setFontScale,
 } from "@/services/display";
 import { setApiOnboardingDismissed } from "@/services/app-config";
+import { clearAllSecrets, getSecretStoreStatus } from "@/services/secrets";
 import { isNonLoopbackHttpUrl } from "@/lib/url-safety";
 import type { JLPTLevel, ResponseLength, TaskModelRouting, WhisperModelId } from "@/types";
 
@@ -260,6 +261,7 @@ export function Settings() {
   const [localApiKey, setLocalApiKeyState] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [loadingLocalModels, setLoadingLocalModels] = useState(false);
+  const [secretStoreStatus, setSecretStoreStatus] = useState(getSecretStoreStatus);
   const [localToolsEnabled, setLocalToolsEnabledState] = useState(isLocalToolsEnabled());
   const [taskModelRouting, setTaskModelRoutingState] =
     useState<TaskModelRouting>(getTaskModelRouting());
@@ -801,7 +803,7 @@ export function Settings() {
     setTimeout(() => setMessage(null), 3000);
   };
 
-  const handleSaveAnthropicKey = () => {
+  const handleSaveAnthropicKey = async () => {
     const trimmed = anthropicKey.trim();
     if (!trimmed) {
       setMessage({ type: "error", text: t("settings.enterAnthropicKey") });
@@ -814,12 +816,21 @@ export function Settings() {
       });
       return;
     }
-    setApiKey(trimmed);
-    setMessage({ type: "success", text: t("settings.anthropicSaved") });
-    setTimeout(() => setMessage(null), 3000);
+    try {
+      await setApiKey(trimmed);
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({ type: "success", text: t("settings.anthropicSaved") });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : t("settings.keychainSaveFailed"),
+      });
+    }
   };
 
-  const handleSaveOpenrouterKey = () => {
+  const handleSaveOpenrouterKey = async () => {
     const trimmed = openrouterKey.trim();
     if (!trimmed) {
       setMessage({ type: "error", text: t("settings.enterOpenRouterKey") });
@@ -832,9 +843,18 @@ export function Settings() {
       });
       return;
     }
-    setOpenRouterApiKey(trimmed);
-    setMessage({ type: "success", text: t("settings.openRouterSaved") });
-    setTimeout(() => setMessage(null), 3000);
+    try {
+      await setOpenRouterApiKey(trimmed);
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({ type: "success", text: t("settings.openRouterSaved") });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : t("settings.keychainSaveFailed"),
+      });
+    }
   };
 
   const handleLoadOpenrouterCapabilities = async (
@@ -930,7 +950,7 @@ export function Settings() {
     }
   };
 
-  const handleSaveLocalConfig = () => {
+  const handleSaveLocalConfig = async () => {
     const baseUrl = localBaseUrl.trim().replace(/\/+$/, "");
     const model = localModel.trim();
     if (!baseUrl) {
@@ -948,15 +968,24 @@ export function Settings() {
       setMessage({ type: "error", text: t("settings.enterModelName") });
       return;
     }
-    setLocalBaseUrl(baseUrl);
-    setLocalModel(model);
-    setLocalApiKey(localApiKey);
-    setLocalBaseUrlState(baseUrl);
-    setMessage({ type: "success", text: t("settings.localConfigSaved") });
-    setTimeout(() => setMessage(null), 3000);
+    try {
+      setLocalBaseUrl(baseUrl);
+      setLocalModel(model);
+      await setLocalApiKey(localApiKey);
+      setSecretStoreStatus(getSecretStoreStatus());
+      setLocalBaseUrlState(baseUrl);
+      setMessage({ type: "success", text: t("settings.localConfigSaved") });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : t("settings.keychainSaveFailed"),
+      });
+    }
   };
 
-  const handleSaveOpenaiKey = () => {
+  const handleSaveOpenaiKey = async () => {
     const trimmed = openaiKey.trim();
     if (!trimmed) {
       setMessage({ type: "error", text: t("settings.enterOpenAiKey") });
@@ -969,9 +998,18 @@ export function Settings() {
       });
       return;
     }
-    setOpenAIApiKey(trimmed);
-    setMessage({ type: "success", text: t("settings.openAiSaved") });
-    setTimeout(() => setMessage(null), 3000);
+    try {
+      await setOpenAIApiKey(trimmed);
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({ type: "success", text: t("settings.openAiSaved") });
+      setTimeout(() => setMessage(null), 3000);
+    } catch (err) {
+      setSecretStoreStatus(getSecretStoreStatus());
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : t("settings.keychainSaveFailed"),
+      });
+    }
   };
 
   const handleClearAllData = async () => {
@@ -992,10 +1030,13 @@ export function Settings() {
       setProfileAboutYou("");
       setMessage({ type: "success", text: t("settings.allDataCleared") });
       setApiOnboardingDismissed(false);
-      clearApiKey();
-      clearOpenAIApiKey();
-      clearOpenRouterApiKey();
-      clearLocalConfig();
+      await clearAllSecrets().catch((err) => {
+        console.error("Failed to clear OS keychain secrets:", err);
+      });
+      await clearApiKey().catch(() => {});
+      await clearOpenAIApiKey().catch(() => {});
+      await clearOpenRouterApiKey().catch(() => {});
+      await clearLocalConfig().catch(() => {});
       clearTaskModelRouting();
       clearModelCompatibilityPreferences();
       clearStoredWhisperModelId();
@@ -1506,6 +1547,12 @@ export function Settings() {
                 }
               />
             </div>
+
+            {!secretStoreStatus.available && secretStoreStatus.error && (
+              <Alert variant="destructive">
+                <AlertDescription>{secretStoreStatus.error}</AlertDescription>
+              </Alert>
+            )}
 
             {llmProvider === "anthropic" ? (
               <div className="border-t border-border pt-3">

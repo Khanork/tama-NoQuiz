@@ -85,8 +85,14 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
     }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     // Validate LLM key based on provider
+    let pendingAnthropicKey: string | null = null;
+    let pendingOpenRouterKey: string | null = null;
+    let pendingOpenRouterModel: string | null = null;
+    let pendingLocalBaseUrl: string | null = null;
+    let pendingLocalModel: string | null = null;
+
     if (provider === "anthropic") {
       const trimmed = anthropicKey.trim();
       if (!trimmed) {
@@ -97,7 +103,7 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
         setError(t("api.errorAnthropicInvalid"));
         return;
       }
-      setApiKey(trimmed);
+      pendingAnthropicKey = trimmed;
     } else if (provider === "openrouter") {
       const trimmed = openrouterKey.trim();
       if (!trimmed) {
@@ -108,9 +114,9 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
         setError(t("api.errorOpenRouterInvalid"));
         return;
       }
-      setOpenRouterApiKey(trimmed);
+      pendingOpenRouterKey = trimmed;
       const model = openrouterModel.trim();
-      if (model) setOpenRouterModel(model);
+      if (model) pendingOpenRouterModel = model;
     } else {
       const baseUrl = localBaseUrl.trim().replace(/\/+$/, "");
       const model = localModel.trim();
@@ -125,9 +131,8 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
         setError(t("api.errorLocalModel"));
         return;
       }
-      setLocalBaseUrl(baseUrl);
-      setLocalModel(model);
-      setLocalApiKey(localApiKey);
+      pendingLocalBaseUrl = baseUrl;
+      pendingLocalModel = model;
     }
 
     // OpenAI key is optional (needed only for OpenAI transcription engine)
@@ -137,11 +142,31 @@ export function ApiKeyDialog({ open, onComplete, onSkip }: ApiKeyDialogProps) {
       return;
     }
 
-    // Save everything
-    setLLMProvider(provider);
-    if (trimmedOpenai) {
-      setOpenAIApiKey(trimmedOpenai);
+    // Save secrets to OS Keychain first so failures surface clearly without
+    // silently writing plaintext to localStorage.
+    try {
+      if (pendingAnthropicKey) {
+        await setApiKey(pendingAnthropicKey);
+      } else if (pendingOpenRouterKey) {
+        await setOpenRouterApiKey(pendingOpenRouterKey);
+        if (pendingOpenRouterModel) setOpenRouterModel(pendingOpenRouterModel);
+      } else if (pendingLocalBaseUrl && pendingLocalModel) {
+        setLocalBaseUrl(pendingLocalBaseUrl);
+        setLocalModel(pendingLocalModel);
+        await setLocalApiKey(localApiKey);
+      }
+
+      if (trimmedOpenai) {
+        await setOpenAIApiKey(trimmedOpenai);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("settings.keychainSaveFailed")
+      );
+      return;
     }
+
+    setLLMProvider(provider);
     setError(null);
     onComplete();
   };

@@ -1,29 +1,28 @@
+import { deleteSecret, getCachedSecret, saveSecret } from "./secrets";
+
 // In Tauri, the webview can call external APIs directly (no CORS restrictions)
 const OPENAI_API_URL = "https://api.openai.com/v1/audio/transcriptions";
-
-// Store API key in localStorage
-const API_KEY_STORAGE_KEY = "tama_openai_api_key";
 
 function emitConfigChanged(): void {
   window.dispatchEvent(new Event("tama-config-changed"));
 }
 
 export function getOpenAIApiKey(): string | null {
-  return localStorage.getItem(API_KEY_STORAGE_KEY);
+  return getCachedSecret("openai_api_key");
 }
 
-export function setOpenAIApiKey(key: string): void {
-  localStorage.setItem(API_KEY_STORAGE_KEY, key);
+export async function setOpenAIApiKey(key: string): Promise<void> {
+  await saveSecret("openai_api_key", key);
   emitConfigChanged();
 }
 
-export function clearOpenAIApiKey(): void {
-  localStorage.removeItem(API_KEY_STORAGE_KEY);
+export async function clearOpenAIApiKey(): Promise<void> {
+  await deleteSecret("openai_api_key");
   emitConfigChanged();
 }
 
 export function hasOpenAIApiKey(): boolean {
-  return getOpenAIApiKey() !== null;
+  return Boolean(getOpenAIApiKey()?.trim());
 }
 
 export class WhisperError extends Error {

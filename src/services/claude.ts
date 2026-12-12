@@ -26,6 +26,7 @@ import { formatLocalDate } from "@/services/local-date";
 import { extractJsonObject as extractRawJsonObject, parseLooseJsonObject } from "@/services/json-utils";
 import { SentenceStreamSplitter } from "@/lib/sentence-stream";
 import { consumeSSEStream, isAbortError } from "@/services/sse-parser";
+import { deleteSecret, getCachedSecret, saveSecret } from "@/services/secrets";
 
 export { isAbortError };
 import {
@@ -82,13 +83,10 @@ export interface GeneratedStudyPlanCopy {
 }
 
 const STORAGE_KEYS = {
-  ANTHROPIC_API_KEY: "tama_anthropic_api_key",
   LLM_PROVIDER: "tama_llm_provider",
-  OPENROUTER_API_KEY: "tama_openrouter_api_key",
   OPENROUTER_MODEL: "tama_openrouter_model",
   LOCAL_BASE_URL: "tama_local_llm_base_url",
   LOCAL_MODEL: "tama_local_llm_model",
-  LOCAL_API_KEY: "tama_local_llm_api_key",
   LOCAL_TOOLS_ENABLED: "tama_local_tools_enabled",
   TASK_MODEL_ROUTING: "tama_task_model_routing",
 } as const;
@@ -114,16 +112,16 @@ function emitConfigChanged(): void {
   window.dispatchEvent(new Event("tama-config-changed"));
 }
 
-// Anthropic key
+// Anthropic key (persisted in OS Keychain, cached in memory)
 export function getApiKey(): string | null {
-  return localStorage.getItem(STORAGE_KEYS.ANTHROPIC_API_KEY);
+  return getCachedSecret("anthropic_api_key");
 }
-export function setApiKey(key: string): void {
-  localStorage.setItem(STORAGE_KEYS.ANTHROPIC_API_KEY, key);
+export async function setApiKey(key: string): Promise<void> {
+  await saveSecret("anthropic_api_key", key);
   emitConfigChanged();
 }
-export function clearApiKey(): void {
-  localStorage.removeItem(STORAGE_KEYS.ANTHROPIC_API_KEY);
+export async function clearApiKey(): Promise<void> {
+  await deleteSecret("anthropic_api_key");
   emitConfigChanged();
 }
 
@@ -138,14 +136,14 @@ export function setLLMProvider(provider: LLMProvider): void {
 
 // OpenRouter
 export function getOpenRouterApiKey(): string | null {
-  return localStorage.getItem(STORAGE_KEYS.OPENROUTER_API_KEY);
+  return getCachedSecret("openrouter_api_key");
 }
-export function setOpenRouterApiKey(key: string): void {
-  localStorage.setItem(STORAGE_KEYS.OPENROUTER_API_KEY, key);
+export async function setOpenRouterApiKey(key: string): Promise<void> {
+  await saveSecret("openrouter_api_key", key);
   emitConfigChanged();
 }
-export function clearOpenRouterApiKey(): void {
-  localStorage.removeItem(STORAGE_KEYS.OPENROUTER_API_KEY);
+export async function clearOpenRouterApiKey(): Promise<void> {
+  await deleteSecret("openrouter_api_key");
   localStorage.removeItem(STORAGE_KEYS.OPENROUTER_MODEL);
   emitConfigChanged();
 }
@@ -173,15 +171,10 @@ export function setLocalModel(model: string): void {
   emitConfigChanged();
 }
 export function getLocalApiKey(): string | null {
-  return localStorage.getItem(STORAGE_KEYS.LOCAL_API_KEY);
+  return getCachedSecret("local_llm_api_key");
 }
-export function setLocalApiKey(key: string): void {
-  const trimmed = key.trim();
-  if (trimmed) {
-    localStorage.setItem(STORAGE_KEYS.LOCAL_API_KEY, trimmed);
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.LOCAL_API_KEY);
-  }
+export async function setLocalApiKey(key: string): Promise<void> {
+  await saveSecret("local_llm_api_key", key);
   emitConfigChanged();
 }
 export function isLocalToolsEnabled(): boolean {
@@ -191,11 +184,11 @@ export function setLocalToolsEnabled(enabled: boolean): void {
   localStorage.setItem(STORAGE_KEYS.LOCAL_TOOLS_ENABLED, String(enabled));
   emitConfigChanged();
 }
-export function clearLocalConfig(): void {
+export async function clearLocalConfig(): Promise<void> {
   localStorage.removeItem(STORAGE_KEYS.LOCAL_BASE_URL);
   localStorage.removeItem(STORAGE_KEYS.LOCAL_MODEL);
-  localStorage.removeItem(STORAGE_KEYS.LOCAL_API_KEY);
   localStorage.removeItem(STORAGE_KEYS.LOCAL_TOOLS_ENABLED);
+  await deleteSecret("local_llm_api_key");
   emitConfigChanged();
 }
 export function shouldUseToolCalling(provider: LLMProvider = getLLMProvider()): boolean {

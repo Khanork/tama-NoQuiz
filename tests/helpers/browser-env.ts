@@ -1,6 +1,8 @@
 import { vi } from "vitest";
+import { resetSecretsForTests } from "@/services/secrets";
 
 export function installMockBrowserStorage() {
+  resetSecretsForTests();
   const store = new Map<string, string>();
   const dispatchedEvents: string[] = [];
 

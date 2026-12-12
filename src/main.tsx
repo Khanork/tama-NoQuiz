@@ -6,6 +6,7 @@ import './index.css'
 import App from './App.tsx'
 import { I18nProvider } from './i18n.tsx'
 import { initializeDisplayMode, initializeFontScale } from './services/display.ts'
+import { hydrateSecrets } from './services/secrets.ts'
 
 function formatError(error: unknown): string {
   if (error instanceof Error) {
@@ -36,19 +37,24 @@ if (import.meta.env.DEV) {
   })
 }
 
-try {
-  initializeDisplayMode()
-  initializeFontScale()
+async function bootstrap() {
+  try {
+    initializeDisplayMode()
+    initializeFontScale()
+    await hydrateSecrets()
 
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <I18nProvider>
-        <AppErrorBoundary>
-          <App />
-        </AppErrorBoundary>
-      </I18nProvider>
-    </StrictMode>,
-  )
-} catch (error) {
-  renderFatalError(formatError(error))
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <I18nProvider>
+          <AppErrorBoundary>
+            <App />
+          </AppErrorBoundary>
+        </I18nProvider>
+      </StrictMode>,
+    )
+  } catch (error) {
+    renderFatalError(formatError(error))
+  }
 }
+
+void bootstrap()

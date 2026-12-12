@@ -1,4 +1,5 @@
 mod db;
+mod secrets;
 mod tts_manager;
 mod voice_session;
 mod whisper;
@@ -370,6 +371,11 @@ pub fn run() {
             db::replace_account_bundle,
             db::clear_all_data,
             db::migrate_legacy_local_storage_entry,
+            secrets::get_all_secrets,
+            secrets::get_secret,
+            secrets::set_secret,
+            secrets::delete_secret,
+            secrets::clear_all_secrets,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
