@@ -8,7 +8,12 @@ import {
   combineTranscriptParts,
   type VoiceConversationState,
 } from "@/lib/voice-turn";
-import { speak, stopCurrentAudio } from "@/services/tts";
+import {
+  createStreamingSpeaker,
+  speak,
+  stopCurrentAudio,
+  type StreamingSpeaker,
+} from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import type { VoiceInputMode } from "@/services/voice-input";
 
@@ -20,6 +25,17 @@ export {
   type VoiceConversationState,
 };
 
+export interface VoiceTurnExecutionContext {
+  signal: AbortSignal;
+  /**
+   * Push a completed sentence to the live streaming TTS pipeline while the LLM
+   * is still generating. Automatically pauses VAD and enters "speaking" state
+   * as soon as the first sentence audio begins playback.
+   */
+  speakSentence: (sentence: string) => void;
+  ttsAvailable: boolean;
+}
+
 export interface UseVoiceTurnControllerOptions {
   /** Whether voice capture/hotkeys are currently active on screen. */
   active: boolean;
@@ -27,9 +43,13 @@ export interface UseVoiceTurnControllerOptions {
   ttsAvailable: boolean;
   /**
    * Called once a settled learner transcript is ready to send to the LLM.
-   * Return the assistant response text to speak via TTS, or undefined if none.
+   * May push sentences incrementally via `ctx.speakSentence(...)` during streaming,
+   * or simply return the full response text for standard playback.
    */
-  onSubmitTurn: (transcript: string) => Promise<string | undefined>;
+  onSubmitTurn: (
+    transcript: string,
+    ctx: VoiceTurnExecutionContext
+  ) => Promise<string | undefined>;
   onError?: (message: string) => void;
 }
 
@@ -57,6 +77,7 @@ export function useVoiceTurnController({
 
   const sessionTokenRef = useRef(0);
   const replaySeqRef = useRef(0);
+  const activeTurnAbortRef = useRef<AbortController | null>(null);
   const conversationStateRef = useRef<VoiceConversationState>("idle");
   const voiceTurnInFlightRef = useRef(false);
   const voiceSpeechActiveRef = useRef(false);
@@ -95,6 +116,13 @@ export function useVoiceTurnController({
     if (continuationTimerRef.current !== null) {
       window.clearTimeout(continuationTimerRef.current);
       continuationTimerRef.current = null;
+    }
+  }, []);
+
+  const abortActiveTurn = useCallback(() => {
+    if (activeTurnAbortRef.current) {
+      activeTurnAbortRef.current.abort();
+      activeTurnAbortRef.current = null;
     }
   }, []);
 
@@ -140,15 +168,96 @@ export function useVoiceTurnController({
     [setStateSync, waitEchoGuard]
   );
 
+  const executeStreamedVoiceTurn = useCallback(
+    async (
+      token: number,
+      runTurn: (ctx: VoiceTurnExecutionContext) => Promise<string | undefined>
+    ): Promise<boolean> => {
+      abortActiveTurn();
+      const turnAbort = new AbortController();
+      activeTurnAbortRef.current = turnAbort;
+      let speaker: StreamingSpeaker | null = null;
+      let streamedSentenceCount = 0;
+
+      const ctx: VoiceTurnExecutionContext = {
+        signal: turnAbort.signal,
+        ttsAvailable: ttsAvailableRef.current,
+        speakSentence: (sentence: string) => {
+          if (
+            turnAbort.signal.aborted ||
+            sessionTokenRef.current !== token ||
+            !ttsAvailableRef.current ||
+            !sentence.trim()
+          ) {
+            return;
+          }
+          if (!speaker) {
+            pauseVADRef.current();
+            speaker = createStreamingSpeaker({
+              signal: turnAbort.signal,
+              onAmplitude: setAmplitude,
+              onFirstAudioStart: () => {
+                if (sessionTokenRef.current === token && !turnAbort.signal.aborted) {
+                  pauseVADRef.current();
+                  setStateSync("speaking");
+                }
+              },
+            });
+          }
+          streamedSentenceCount += 1;
+          speaker.enqueue(sentence);
+        },
+      };
+
+      try {
+        const replyText = await runTurn(ctx);
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (sessionTokenRef.current !== token || turnAbort.signal.aborted) {
+          activeSpeaker?.abort();
+          return false;
+        }
+
+        if (activeSpeaker && streamedSentenceCount > 0) {
+          try {
+            await activeSpeaker.finish();
+          } catch (err) {
+            if (!turnAbort.signal.aborted) {
+              console.error("TTS error:", err);
+            }
+          }
+          if (sessionTokenRef.current !== token || turnAbort.signal.aborted) {
+            return false;
+          }
+          if (activeSpeaker.hasStartedSpeaking) {
+            const stillValid = await waitEchoGuard(token);
+            if (stillValid) {
+              setAmplitude(0);
+            }
+            return stillValid;
+          }
+          return true;
+        }
+
+        if (replyText && ttsAvailableRef.current) {
+          return await speakWithEchoGuard(replyText, token);
+        }
+
+        return sessionTokenRef.current === token && !turnAbort.signal.aborted;
+      } finally {
+        if (activeTurnAbortRef.current === turnAbort) {
+          activeTurnAbortRef.current = null;
+        }
+      }
+    },
+    [abortActiveTurn, setStateSync, speakWithEchoGuard, waitEchoGuard]
+  );
+
   const respondToVoiceTurn = useCallback(
     async (transcript: string, token: number) => {
       try {
-        const replyText = await onSubmitTurnRef.current(transcript);
-        if (sessionTokenRef.current !== token) return;
-
-        if (replyText && ttsAvailableRef.current) {
-          await speakWithEchoGuard(replyText, token);
-        }
+        await executeStreamedVoiceTurn(token, (ctx) =>
+          onSubmitTurnRef.current(transcript, ctx)
+        );
       } finally {
         if (sessionTokenRef.current === token) {
           voiceTurnInFlightRef.current = false;
@@ -162,7 +271,7 @@ export function useVoiceTurnController({
         }
       }
     },
-    [setStateSync, speakWithEchoGuard]
+    [executeStreamedVoiceTurn, setStateSync]
   );
 
   const finalizePendingVoiceTurn = useCallback(() => {
@@ -235,6 +344,7 @@ export function useVoiceTurnController({
       clearContinuationTimer();
 
       if (conversationStateRef.current === "speaking") {
+        abortActiveTurn();
         stopCurrentAudio();
         setStateSync("listening");
       } else if (!voiceTurnInFlightRef.current) {
@@ -329,6 +439,7 @@ export function useVoiceTurnController({
     async (options: StartVoiceOptions = {}): Promise<number> => {
       sessionTokenRef.current += 1;
       const token = sessionTokenRef.current;
+      abortActiveTurn();
       resetPendingTurn();
 
       const nextState =
@@ -354,7 +465,7 @@ export function useVoiceTurnController({
 
       return token;
     },
-    [resetPendingTurn, setStateSync, startVAD]
+    [abortActiveTurn, resetPendingTurn, setStateSync, startVAD]
   );
 
   const resumeListening = useCallback(
@@ -371,21 +482,23 @@ export function useVoiceTurnController({
 
   const pauseVoice = useCallback(() => {
     sessionTokenRef.current += 1;
+    abortActiveTurn();
     resetPendingTurn();
     pauseVADRef.current();
     stopCurrentAudio();
     setStateSync("idle");
     setAmplitude(0);
-  }, [resetPendingTurn, setStateSync]);
+  }, [abortActiveTurn, resetPendingTurn, setStateSync]);
 
   const stopVoice = useCallback(async () => {
     sessionTokenRef.current += 1;
+    abortActiveTurn();
     resetPendingTurn();
     stopCurrentAudio();
     await stopVAD();
     setStateSync("idle");
     setAmplitude(0);
-  }, [resetPendingTurn, setStateSync, stopVAD]);
+  }, [abortActiveTurn, resetPendingTurn, setStateSync, stopVAD]);
 
   const replayMessageAudio = useCallback(
     async (text: string) => {
@@ -427,14 +540,15 @@ export function useVoiceTurnController({
     [setStateSync, waitEchoGuard]
   );
 
-  // Clean up timers and stop active playback if the hosting screen unmounts mid-session.
+  // Clean up timers, abort in-flight streams, and stop active playback on unmount.
   useEffect(() => {
     return () => {
       sessionTokenRef.current += 1;
+      abortActiveTurn();
       clearContinuationTimer();
       stopCurrentAudio();
     };
-  }, [clearContinuationTimer]);
+  }, [abortActiveTurn, clearContinuationTimer]);
 
   return {
     conversationState,
@@ -453,6 +567,7 @@ export function useVoiceTurnController({
     stopVoice,
     resumeListening,
     speakWithEchoGuard,
+    runStreamedVoiceTurn: executeStreamedVoiceTurn,
     replayMessageAudio,
     resetPendingTurn,
     setConversationState: setStateSync,

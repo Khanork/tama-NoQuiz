@@ -8,20 +8,29 @@ import { VoiceVisualizer } from "@/components/conversation/VoiceVisualizer";
 import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { PushToTalkControl } from "@/components/conversation/PushToTalkControl";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
-import { useVoiceTurnController } from "@/hooks/useVoiceTurnController";
+import {
+  useVoiceTurnController,
+  type VoiceTurnExecutionContext,
+} from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
 import { buildOngoingChatSenseiViewContext } from "@/services/sensei-context";
 import {
-  sendMessage,
+  isAbortError,
+  streamMessage,
   buildOngoingChatPrompt,
   getContextMessages,
   summarizeConversation,
   ONGOING_CHAT_SUMMARIZE_THRESHOLD,
   ONGOING_CHAT_KEEP_AFTER_SUMMARIZE,
 } from "@/services/claude";
-import { initializeTTS, speak } from "@/services/tts";
+import {
+  createStreamingSpeaker,
+  initializeTTS,
+  stopCurrentAudio,
+  type StreamingSpeaker,
+} from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
@@ -58,13 +67,23 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<Message[]>([]);
   const sessionEndedRef = useRef(false);
+  const activeTextAbortRef = useRef<AbortController | null>(null);
+
+  const abortActiveTextTurn = useCallback(() => {
+    if (activeTextAbortRef.current) {
+      activeTextAbortRef.current.abort();
+      activeTextAbortRef.current = null;
+    }
+  }, []);
 
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => {
     return () => {
       sessionEndedRef.current = true;
+      abortActiveTextTurn();
+      stopCurrentAudio();
     };
-  }, []);
+  }, [abortActiveTextTurn]);
 
   useEffect(() => {
     initializeTTS().then((r) => setTtsAvailable(r.available)).catch(() => {});
@@ -118,7 +137,14 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   );
 
   const sendAndRespond = useCallback(
-    async (text: string) => {
+    async (
+      text: string,
+      streamOpts?: {
+        signal?: AbortSignal;
+        onSentence?: (sentence: string) => void;
+        onAssistantMessageId?: (id: string) => void;
+      }
+    ) => {
       if (!text.trim() || !chat) return;
 
       setError(null);
@@ -133,6 +159,10 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       const withUser = [...messagesRef.current, userMessage];
       setMessages(withUser);
 
+      const assistantId = crypto.randomUUID();
+      const assistantTimestamp = new Date().toISOString();
+      streamOpts?.onAssistantMessageId?.(assistantId);
+
       try {
         const profile = userProfile || (await getUserProfile());
         const systemPrompt = buildOngoingChatPrompt(
@@ -144,15 +174,30 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
         );
 
         const contextMessages = getContextMessages(withUser);
-        const response = await sendMessage(contextMessages, systemPrompt);
+        const response = await streamMessage(contextMessages, systemPrompt, {
+          signal: streamOpts?.signal,
+          onSentence: streamOpts?.onSentence,
+          onDelta: (_delta, accumulated) => {
+            if (sessionEndedRef.current || streamOpts?.signal?.aborted) return;
+            setMessages([
+              ...withUser,
+              {
+                id: assistantId,
+                role: "assistant",
+                content: accumulated,
+                timestamp: assistantTimestamp,
+              },
+            ]);
+          },
+        });
 
-        if (sessionEndedRef.current) return;
+        if (sessionEndedRef.current || streamOpts?.signal?.aborted) return;
 
         const assistantMessage: Message = {
-          id: crypto.randomUUID(),
+          id: assistantId,
           role: "assistant",
           content: response,
-          timestamp: new Date().toISOString(),
+          timestamp: assistantTimestamp,
         };
 
         const withAssistant = [...withUser, assistantMessage];
@@ -169,6 +214,9 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
 
         return { assistantMessage, response };
       } catch (err) {
+        if (sessionEndedRef.current || streamOpts?.signal?.aborted || isAbortError(err)) {
+          return undefined;
+        }
         console.error("Error sending message:", err);
         setError(err instanceof Error ? err.message : "Failed to send message");
         await persistMessages(withUser);
@@ -183,27 +231,66 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   // --- Text mode handler ---
   const handleTextSubmit = useCallback(
     async (text: string) => {
-      const result = await sendAndRespond(text);
-      if (result && ttsAvailable) {
-        setSpeakingMessageId(result.assistantMessage.id);
-        try {
-          await speak(result.response);
-        } catch (err) {
-          console.error("TTS error:", err);
-        } finally {
-          setSpeakingMessageId(null);
+      abortActiveTextTurn();
+      const controller = new AbortController();
+      activeTextAbortRef.current = controller;
+
+      let assistantId: string | null = null;
+      let speaker: StreamingSpeaker | null = null;
+
+      try {
+        await sendAndRespond(text, {
+          signal: controller.signal,
+          onAssistantMessageId: (id) => {
+            assistantId = id;
+          },
+          onSentence: ttsAvailable
+            ? (sentence) => {
+                if (controller.signal.aborted || sessionEndedRef.current) return;
+                if (!speaker) {
+                  speaker = createStreamingSpeaker({
+                    signal: controller.signal,
+                    onFirstAudioStart: () => {
+                      if (!controller.signal.aborted && assistantId) {
+                        setSpeakingMessageId(assistantId);
+                      }
+                    },
+                  });
+                }
+                speaker.enqueue(sentence);
+              }
+            : undefined,
+        });
+
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (activeSpeaker && !controller.signal.aborted && !sessionEndedRef.current) {
+          try {
+            await activeSpeaker.finish();
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              console.error("TTS error:", err);
+            }
+          }
         }
+      } finally {
+        if (activeTextAbortRef.current === controller) {
+          activeTextAbortRef.current = null;
+        }
+        setSpeakingMessageId(null);
       }
     },
-    [sendAndRespond, ttsAvailable]
+    [abortActiveTextTurn, sendAndRespond, ttsAvailable]
   );
 
   // --- Voice mode handler ---
   const handleVoiceSubmitTurn = useCallback(
-    async (transcript: string) => {
+    async (transcript: string, ctx: VoiceTurnExecutionContext) => {
       if (sessionEndedRef.current) return undefined;
-      const result = await sendAndRespond(transcript);
-      if (sessionEndedRef.current) return undefined;
+      const result = await sendAndRespond(transcript, {
+        signal: ctx.signal,
+        onSentence: ctx.speakSentence,
+      });
+      if (sessionEndedRef.current || ctx.signal.aborted) return undefined;
       return result?.response;
     },
     [sendAndRespond]
@@ -231,6 +318,8 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   });
 
   const handleSwitchToVoice = useCallback(async () => {
+    abortActiveTextTurn();
+    stopCurrentAudio();
     setError(null);
     setInputMode("voice");
     try {
@@ -243,17 +332,20 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
       setInputMode("text");
     }
-  }, [startVoice, t]);
+  }, [abortActiveTextTurn, startVoice, t]);
 
   const handleSwitchToText = useCallback(() => {
+    abortActiveTextTurn();
     void stopVoice();
     setInputMode("text");
-  }, [stopVoice]);
+  }, [abortActiveTextTurn, stopVoice]);
 
   const handleEndSession = useCallback(async () => {
     if (!chat) { onBack(); return; }
 
     sessionEndedRef.current = true;
+    abortActiveTextTurn();
+    stopCurrentAudio();
     await stopVoice();
 
     if (messagesRef.current.length > ONGOING_CHAT_SUMMARIZE_THRESHOLD) {
@@ -284,7 +376,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       });
     }
     onBack();
-  }, [chat, onBack, stopVoice]);
+  }, [abortActiveTextTurn, chat, onBack, stopVoice]);
 
   const feedbackMessages = chat ? getPendingOngoingChatMessages(chat) : [];
   const hasFeedbackMessages = feedbackMessages.length > 0 && feedbackMessages.some(m => m.role === "user");

@@ -15,7 +15,10 @@ import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { BrailleLoader } from "@/components/ui/braille-loader";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { localizeScenario } from "@/data/scenarios";
-import { useVoiceTurnController } from "@/hooks/useVoiceTurnController";
+import {
+  useVoiceTurnController,
+  type VoiceTurnExecutionContext,
+} from "@/hooks/useVoiceTurnController";
 import { useI18n } from "@/i18n";
 import {
   buildShadowPreviewSenseiViewContext,
@@ -24,21 +27,23 @@ import {
 } from "@/services/sensei-context";
 import { shadowScriptHasRequiredMetadata } from "@/services/shadow";
 import {
+  createStreamingSpeaker,
   getEnglishVoiceDisplayName,
   initializeTTS,
-  speak,
   stopCurrentAudio,
   getStoredEngineType,
+  type StreamingSpeaker,
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
 import {
   buildScenarioPrompt,
   generateShadowScript,
+  isAbortError,
   resolveTaskTarget,
-  sendMessage,
-  sendMessageWithTools,
   shouldUseToolCalling,
+  streamMessage,
+  streamMessageWithTools,
   type PromptVocabHint,
 } from "@/services/claude";
 import { getDueVocabulary, getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
@@ -80,6 +85,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   const messagesRef = useRef<Message[]>([]);
   const sessionEndedRef = useRef(false);
   const sessionDueVocabRef = useRef<PromptVocabHint[] | null>(null);
+  const activeTextAbortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textComposerRef = useRef<HTMLFormElement>(null);
 
@@ -211,9 +217,23 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     return () => resizeObserver.disconnect();
   }, [inputMode]);
 
-  // --- Shared send logic ---
+  const abortActiveTextTurn = useCallback(() => {
+    if (activeTextAbortRef.current) {
+      activeTextAbortRef.current.abort();
+      activeTextAbortRef.current = null;
+    }
+  }, []);
+
+  // --- Shared streaming send logic ---
   const sendAndRespond = useCallback(
-    async (text: string): Promise<{ response: string; assistantMessage: Message } | undefined> => {
+    async (
+      text: string,
+      streamOpts?: {
+        signal?: AbortSignal;
+        onSentence?: (sentence: string) => void;
+        onAssistantMessageId?: (id: string) => void;
+      }
+    ): Promise<{ response: string; assistantMessage: Message } | undefined> => {
       if (!text.trim()) return undefined;
 
       setError(null);
@@ -225,7 +245,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         content: text.trim(),
         timestamp: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, userMessage]);
+      const allMessages = [...messagesRef.current, userMessage];
+      setMessages(allMessages);
+
+      const assistantId = crypto.randomUUID();
+      const assistantTimestamp = new Date().toISOString();
+      streamOpts?.onAssistantMessageId?.(assistantId);
 
       try {
         const includeFlashcardVocab = userProfile?.include_flashcard_vocab_in_conversations ?? true;
@@ -252,24 +277,59 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           { useToolCalling, dueVocab }
         );
 
-        const allMessages = [...messagesRef.current, userMessage];
-        const response = includeFlashcardVocab
-          ? await sendMessageWithTools(allMessages, systemPrompt)
-          : await sendMessage(allMessages, systemPrompt);
+        const handleDelta = (_delta: string, accumulated: string) => {
+          if (sessionEndedRef.current || streamOpts?.signal?.aborted) return;
+          setMessages((prev) => {
+            const exists = prev.some((m) => m.id === assistantId);
+            if (exists) {
+              return prev.map((m) =>
+                m.id === assistantId ? { ...m, content: accumulated } : m
+              );
+            }
+            return [
+              ...prev,
+              {
+                id: assistantId,
+                role: "assistant",
+                content: accumulated,
+                timestamp: assistantTimestamp,
+              },
+            ];
+          });
+        };
 
-        if (sessionEndedRef.current) return undefined;
+        const response = includeFlashcardVocab
+          ? await streamMessageWithTools(allMessages, systemPrompt, {
+              signal: streamOpts?.signal,
+              onDelta: handleDelta,
+              onSentence: streamOpts?.onSentence,
+            })
+          : await streamMessage(allMessages, systemPrompt, {
+              signal: streamOpts?.signal,
+              onDelta: handleDelta,
+              onSentence: streamOpts?.onSentence,
+            });
+
+        if (sessionEndedRef.current || streamOpts?.signal?.aborted) return undefined;
 
         const assistantMessage: Message = {
-          id: crypto.randomUUID(),
+          id: assistantId,
           role: "assistant",
           content: response,
-          timestamp: new Date().toISOString(),
+          timestamp: assistantTimestamp,
         };
-        setMessages((prev) => [...prev, assistantMessage]);
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === assistantId);
+          return exists
+            ? prev.map((m) => (m.id === assistantId ? assistantMessage : m))
+            : [...prev, assistantMessage];
+        });
 
         return { response, assistantMessage };
       } catch (err) {
-        if (sessionEndedRef.current) return undefined;
+        if (sessionEndedRef.current || streamOpts?.signal?.aborted || isAbortError(err)) {
+          return undefined;
+        }
         const errMsg = err instanceof Error ? err.message : "Failed to process";
         const friendlyMsg = errMsg.includes("No text content")
           ? t("scenario.aiNoText")
@@ -285,31 +345,70 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   );
 
   const handleVoiceSubmitTurn = useCallback(
-    async (transcript: string) => {
+    async (transcript: string, ctx: VoiceTurnExecutionContext) => {
       if (sessionEndedRef.current) return undefined;
-      const result = await sendAndRespond(transcript);
-      if (sessionEndedRef.current) return undefined;
+      const result = await sendAndRespond(transcript, {
+        signal: ctx.signal,
+        onSentence: ctx.speakSentence,
+      });
+      if (sessionEndedRef.current || ctx.signal.aborted) return undefined;
       return result?.response;
     },
     [sendAndRespond]
   );
 
-  // --- Text submit handler ---
+  // --- Text submit handler (streams text + speaks sentence-by-sentence when TTS is online) ---
   const handleTextSubmit = useCallback(
     async (text: string) => {
-      const result = await sendAndRespond(text);
-      if (result && ttsStatus.available) {
-        setSpeakingMessageId(result.assistantMessage.id);
-        try {
-          await speak(result.response);
-        } catch (err) {
-          console.error("TTS error:", err);
-        } finally {
-          setSpeakingMessageId(null);
+      abortActiveTextTurn();
+      const controller = new AbortController();
+      activeTextAbortRef.current = controller;
+
+      let assistantId: string | null = null;
+      let speaker: StreamingSpeaker | null = null;
+
+      try {
+        await sendAndRespond(text, {
+          signal: controller.signal,
+          onAssistantMessageId: (id) => {
+            assistantId = id;
+          },
+          onSentence: ttsStatus.available
+            ? (sentence) => {
+                if (controller.signal.aborted || sessionEndedRef.current) return;
+                if (!speaker) {
+                  speaker = createStreamingSpeaker({
+                    signal: controller.signal,
+                    onFirstAudioStart: () => {
+                      if (!controller.signal.aborted && assistantId) {
+                        setSpeakingMessageId(assistantId);
+                      }
+                    },
+                  });
+                }
+                speaker.enqueue(sentence);
+              }
+            : undefined,
+        });
+
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (activeSpeaker && !controller.signal.aborted && !sessionEndedRef.current) {
+          try {
+            await activeSpeaker.finish();
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              console.error("TTS error:", err);
+            }
+          }
         }
+      } finally {
+        if (activeTextAbortRef.current === controller) {
+          activeTextAbortRef.current = null;
+        }
+        setSpeakingMessageId(null);
       }
     },
-    [sendAndRespond, ttsStatus.available]
+    [abortActiveTextTurn, sendAndRespond, ttsStatus.available]
   );
 
   const {
@@ -328,7 +427,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     pauseVoice,
     stopVoice,
     resumeListening,
-    speakWithEchoGuard,
+    runStreamedVoiceTurn,
     replayMessageAudio,
   } = useVoiceTurnController({
     active: inputMode === "voice" && started && runMode === "conversation",
@@ -350,14 +449,17 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     setShadowScript(null);
     setDraftMessage("");
     sessionEndedRef.current = false;
+    abortActiveTextTurn();
     void stopVoice();
-  }, [scenario.id, scenario.isCustom, stopVoice]);
+  }, [abortActiveTextTurn, scenario.id, scenario.isCustom, stopVoice]);
 
   useEffect(() => {
     return () => {
       sessionEndedRef.current = true;
+      abortActiveTextTurn();
+      stopCurrentAudio();
     };
-  }, []);
+  }, [abortActiveTextTurn]);
 
   useEffect(() => {
     if (!started) {
@@ -448,37 +550,95 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           { useToolCalling, dueVocab }
         );
 
-        const response = includeFlashcardVocab
-          ? await sendMessageWithTools([], systemPrompt)
-          : await sendMessage([], systemPrompt);
-
-        if (sessionEndedRef.current) return;
-
-        const assistantMessage: Message = {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: response,
-          timestamp: new Date().toISOString(),
+        const greetingId = crypto.randomUUID();
+        const greetingTimestamp = new Date().toISOString();
+        const upsertGreeting = (content: string) => {
+          if (sessionEndedRef.current) return;
+          setMessages([
+            {
+              id: greetingId,
+              role: "assistant",
+              content,
+              timestamp: greetingTimestamp,
+            },
+          ]);
         };
-        setMessages([assistantMessage]);
 
-        if (startMode === "voice") {
-          if (ttsStatus.available) {
-            const stillValid = await speakWithEchoGuard(response, token);
-            if (!stillValid || sessionEndedRef.current) return;
-          }
+        if (startMode === "voice" && token !== undefined) {
+          const stillValid = await runStreamedVoiceTurn(token, async (ctx) => {
+            const response = includeFlashcardVocab
+              ? await streamMessageWithTools([], systemPrompt, {
+                  signal: ctx.signal,
+                  onDelta: (_delta, accumulated) => upsertGreeting(accumulated),
+                  onSentence: ctx.speakSentence,
+                })
+              : await streamMessage([], systemPrompt, {
+                  signal: ctx.signal,
+                  onDelta: (_delta, accumulated) => upsertGreeting(accumulated),
+                  onSentence: ctx.speakSentence,
+                });
+            if (!ctx.signal.aborted && !sessionEndedRef.current) {
+              upsertGreeting(response);
+            }
+            return response;
+          });
+          if (!stillValid || sessionEndedRef.current) return;
           resumeListening(token);
-        } else if (ttsStatus.available) {
-          setSpeakingMessageId(assistantMessage.id);
+        } else {
+          abortActiveTextTurn();
+          const controller = new AbortController();
+          activeTextAbortRef.current = controller;
+          let speaker: StreamingSpeaker | null = null;
           try {
-            await speak(response);
-          } catch (err) {
-            console.error("TTS error:", err);
+            const onSentence = ttsStatus.available
+              ? (sentence: string) => {
+                  if (controller.signal.aborted || sessionEndedRef.current) return;
+                  if (!speaker) {
+                    speaker = createStreamingSpeaker({
+                      signal: controller.signal,
+                      onFirstAudioStart: () => {
+                        if (!controller.signal.aborted) {
+                          setSpeakingMessageId(greetingId);
+                        }
+                      },
+                    });
+                  }
+                  speaker.enqueue(sentence);
+                }
+              : undefined;
+
+            const response = includeFlashcardVocab
+              ? await streamMessageWithTools([], systemPrompt, {
+                  signal: controller.signal,
+                  onDelta: (_delta, accumulated) => upsertGreeting(accumulated),
+                  onSentence,
+                })
+              : await streamMessage([], systemPrompt, {
+                  signal: controller.signal,
+                  onDelta: (_delta, accumulated) => upsertGreeting(accumulated),
+                  onSentence,
+                });
+
+            if (sessionEndedRef.current || controller.signal.aborted) return;
+            upsertGreeting(response);
+
+            const activeSpeaker = speaker as StreamingSpeaker | null;
+            if (activeSpeaker) {
+              try {
+                await activeSpeaker.finish();
+              } catch (err) {
+                if (!controller.signal.aborted) console.error("TTS error:", err);
+              }
+            }
           } finally {
+            if (activeTextAbortRef.current === controller) {
+              activeTextAbortRef.current = null;
+            }
             setSpeakingMessageId(null);
           }
         }
       } catch (err) {
+        if (sessionEndedRef.current || isAbortError(err)) return;
         console.error("Error starting session:", err);
         if (startMode === "voice") {
           await stopVoice();
@@ -491,16 +651,29 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         }
       }
     },
-    [resumeListening, scenario, speakWithEchoGuard, startVoice, stopVoice, t, ttsStatus.available, userProfile]
+    [
+      abortActiveTextTurn,
+      resumeListening,
+      runStreamedVoiceTurn,
+      scenario,
+      startVoice,
+      stopVoice,
+      t,
+      ttsStatus.available,
+      userProfile,
+    ]
   );
 
   // --- Mode switching ---
   const handleSwitchToText = useCallback(() => {
+    abortActiveTextTurn();
     pauseVoice();
     setInputMode("text");
-  }, [pauseVoice]);
+  }, [abortActiveTextTurn, pauseVoice]);
 
   const handleSwitchToVoice = useCallback(async () => {
+    abortActiveTextTurn();
+    stopCurrentAudio();
     setError(null);
     setInputMode("voice");
     try {
@@ -513,16 +686,18 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
       setError(err instanceof Error ? err.message : t("scenario.failedToStart"));
       setInputMode("text");
     }
-  }, [startVoice, t]);
+  }, [abortActiveTextTurn, startVoice, t]);
 
   // --- End session ---
   const endSession = useCallback(() => {
     sessionEndedRef.current = true;
+    abortActiveTextTurn();
+    stopCurrentAudio();
     void stopVoice();
     if (onEndSession) {
       onEndSession(messages, scenario);
     }
-  }, [messages, scenario, onEndSession, stopVoice]);
+  }, [abortActiveTextTurn, messages, scenario, onEndSession, stopVoice]);
 
   // ── Setup screen ──
   if (!started) {
