@@ -77,6 +77,7 @@ import {
 } from "@/services/voice-input";
 import {
   getWhisperModelStatus,
+  getStoredWhisperModelId,
   listWhisperModels,
   setWhisperModel,
   loadWhisperModel,
@@ -115,6 +116,13 @@ const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
+];
+
+const WHISPER_MODEL_FALLBACK_OPTIONS: WhisperModelInfo[] = [
+  { id: "base", label: "Base (~142 MB)", filename: "ggml-base.bin", approx_size_mb: 142, exists: false, size_bytes: 0, selected: false, loaded: false },
+  { id: "small-q5_1", label: "Small Q5_1 (~182 MB)", filename: "ggml-small-q5_1.bin", approx_size_mb: 182, exists: false, size_bytes: 0, selected: false, loaded: false },
+  { id: "small", label: "Small (~466 MB)", filename: "ggml-small.bin", approx_size_mb: 466, exists: false, size_bytes: 0, selected: true, loaded: false },
+  { id: "large-v3-turbo-q5_0", label: "Large v3 Turbo Q5_0 (~547 MB)", filename: "ggml-large-v3-turbo-q5_0.bin", approx_size_mb: 547, exists: false, size_bytes: 0, selected: false, loaded: false },
 ];
 
 const FONT_SCALE_STEP = 10;
@@ -2122,45 +2130,43 @@ export function Settings() {
                       </div>
                     </div>
 
-                    {whisperModels.length > 0 && (
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="whisper-model-select"
-                          className="block text-xs font-medium text-muted-foreground"
-                        >
-                          {t("settings.whisperModelSelect")}
-                        </label>
-                        <select
-                          id="whisper-model-select"
-                          className="w-full rounded-md border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-                          value={whisperStatus.selected_model_id}
-                          disabled={whisperDownloading || whisperDeleting || whisperSwitching}
-                          onChange={(e) =>
-                            void handleSelectWhisperModel(e.target.value as WhisperModelId)
-                          }
-                        >
-                          {whisperModels.map((model) => (
-                            <option key={model.id} value={model.id}>
-                              {model.label}
-                              {model.loaded
-                                ? ` — ${t("settings.loaded")}`
-                                : model.exists
-                                  ? ` — ${t("settings.downloaded")}`
-                                  : ""}
-                            </option>
-                          ))}
-                        </select>
-                        <p className="text-xs text-muted-foreground">
-                          {whisperStatus.selected_model_id === "base"
-                            ? t("settings.whisperModelHintBase")
-                            : whisperStatus.selected_model_id === "small-q5_1"
-                              ? t("settings.whisperModelHintSmallQ5")
-                              : whisperStatus.selected_model_id === "large-v3-turbo-q5_0"
-                                ? t("settings.whisperModelHintTurbo")
-                                : t("settings.whisperModelHintSmall")}
-                        </p>
-                      </div>
-                    )}
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="whisper-model-select"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        {t("settings.whisperModelSelect")}
+                      </label>
+                      <select
+                        id="whisper-model-select"
+                        className="w-full rounded-md border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+                        value={whisperStatus.selected_model_id ?? getStoredWhisperModelId()}
+                        disabled={whisperDownloading || whisperDeleting || whisperSwitching}
+                        onChange={(e) =>
+                          void handleSelectWhisperModel(e.target.value as WhisperModelId)
+                        }
+                      >
+                        {(whisperModels.length > 0 ? whisperModels : WHISPER_MODEL_FALLBACK_OPTIONS).map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.label}
+                            {model.loaded
+                              ? ` — ${t("settings.loaded")}`
+                              : model.exists
+                                ? ` — ${t("settings.downloaded")}`
+                                : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-xs text-muted-foreground">
+                        {(whisperStatus.selected_model_id ?? getStoredWhisperModelId()) === "base"
+                          ? t("settings.whisperModelHintBase")
+                          : (whisperStatus.selected_model_id ?? getStoredWhisperModelId()) === "small-q5_1"
+                            ? t("settings.whisperModelHintSmallQ5")
+                            : (whisperStatus.selected_model_id ?? getStoredWhisperModelId()) === "large-v3-turbo-q5_0"
+                              ? t("settings.whisperModelHintTurbo")
+                              : t("settings.whisperModelHintSmall")}
+                      </p>
+                    </div>
 
                     {whisperDownloading && whisperProgress && (
                       <div className="space-y-1">
