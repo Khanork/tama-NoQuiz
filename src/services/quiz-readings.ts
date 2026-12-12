@@ -1,6 +1,41 @@
-import { sendMessage } from "@/services/claude";
+import { sendStructuredMessage, type JsonSchemaRequest } from "@/services/claude";
+import { extractJsonObject, parseLooseJsonObject } from "@/services/json-utils";
 import { saveQuiz } from "@/services/storage";
 import type { Quiz } from "@/types";
+
+const QUIZ_READINGS_RESPONSE_SCHEMA: JsonSchemaRequest = {
+  name: "tama_quiz_readings",
+  schema: {
+    type: "object",
+    properties: {
+      titleReading: { type: "string" },
+      instructionsReading: { type: "string" },
+      questions: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            promptReading: { type: "string" },
+            optionReadings: { type: "array", items: { type: "string" } },
+            correctAnswerReading: { type: "string" },
+            explanationReading: { type: "string" },
+          },
+          required: [
+            "id",
+            "promptReading",
+            "optionReadings",
+            "correctAnswerReading",
+            "explanationReading",
+          ],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["titleReading", "instructionsReading", "questions"],
+    additionalProperties: false,
+  },
+};
 
 const JAPANESE_CHAR_REGEX = /[\u3040-\u30ff\u3400-\u9fff]/u;
 
@@ -42,38 +77,6 @@ export function quizNeedsReadingHydration(quiz: Quiz): boolean {
       needsReading(option, question.optionReadings?.[index])
     );
   });
-}
-
-function extractJsonObject(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    throw new Error("No JSON returned for quiz readings.");
-  }
-
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) {
-    return fenced[1].trim();
-  }
-
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    return trimmed.slice(start, end + 1);
-  }
-
-  return trimmed;
-}
-
-function parseLooseJsonObject(text: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    try {
-      return JSON.parse(text.replace(/,\s*([}\]])/g, "$1")) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
 }
 
 function getOptionalString(record: Record<string, unknown>, key: string, fallbackKey?: string): string | undefined {
@@ -195,7 +198,7 @@ export async function ensureQuizReadings(quiz: Quiz): Promise<Quiz> {
     })),
   };
 
-  const rawResponse = await sendMessage(
+  const rawResponse = await sendStructuredMessage(
     [
       {
         id: "quiz-reading-hydration",
@@ -204,12 +207,41 @@ export async function ensureQuizReadings(quiz: Quiz): Promise<Quiz> {
         timestamp: new Date().toISOString(),
       },
     ],
-    buildQuizReadingPrompt()
+    buildQuizReadingPrompt(),
+    {
+      task: "quiz",
+      responseSchema: QUIZ_READINGS_RESPONSE_SCHEMA,
+      maxTokens: 2400,
+      subject: "the quiz readings",
+    }
   );
 
-  const parsed = parseQuizReadingsResponse(rawResponse);
+  let parsed = parseQuizReadingsResponse(rawResponse);
   if (!parsed) {
-    throw new Error("Failed to parse quiz readings.");
+    const repairedResponse = await sendStructuredMessage(
+      [
+        {
+          id: "quiz-reading-hydration-repair",
+          role: "user",
+          content:
+            `Repair this quiz readings JSON to match the exact schema.\n\n` +
+            `QUIZ INPUT:\n${JSON.stringify(payload)}\n\n` +
+            `INVALID RESPONSE:\n${rawResponse}`,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      buildQuizReadingPrompt(),
+      {
+        task: "quiz",
+        responseSchema: QUIZ_READINGS_RESPONSE_SCHEMA,
+        maxTokens: 2400,
+        subject: "the quiz readings",
+      }
+    );
+    parsed = parseQuizReadingsResponse(repairedResponse);
+    if (!parsed) {
+      throw new Error("Failed to parse quiz readings.");
+    }
   }
 
   const byQuestionId = new Map(parsed.questions.map((question) => [question.id, question]));

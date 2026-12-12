@@ -23,6 +23,7 @@ import {
   type ToolResult,
 } from "@/services/tools";
 import { formatLocalDate } from "@/services/local-date";
+import { extractJsonObject as extractRawJsonObject, parseLooseJsonObject } from "@/services/json-utils";
 import {
   getLowestSupportedReasoningEffort,
   getOpenRouterModelCapabilities,
@@ -358,21 +359,9 @@ function buildInvalidJsonMessage(provider: ProviderLabel, err: unknown): string 
 }
 
 function extractJsonObject(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) throw new ClaudeError("No JSON returned by the AI");
-
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) {
-    return fenced[1].trim();
-  }
-
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    return trimmed.slice(start, end + 1);
-  }
-
-  return trimmed;
+  const extracted = extractRawJsonObject(text);
+  if (!extracted) throw new ClaudeError("No JSON returned by the AI");
+  return extracted;
 }
 
 function parseOpenRouterToolArguments(
@@ -1958,6 +1947,46 @@ export async function translateToEnglish(japaneseText: string): Promise<string> 
   return translateJapaneseText(japaneseText, "en");
 }
 
+export function validateFeedbackJsonPayload(raw: string): { valid: boolean; errors: string[] } {
+  const extracted = extractRawJsonObject(raw);
+  const parsed = parseLooseJsonObject(extracted);
+  if (!parsed) {
+    return { valid: false, errors: ["Response is not a valid JSON object"] };
+  }
+
+  const errors: string[] = [];
+  if (!Array.isArray(parsed.grammar_points)) {
+    errors.push("Missing grammar_points array");
+  }
+  if (!Array.isArray(parsed.vocabulary)) {
+    errors.push("Missing vocabulary array");
+  }
+  if (!Array.isArray(parsed.fluency_notes)) {
+    errors.push("Missing fluency_notes array");
+  }
+
+  if (!parsed.summary || typeof parsed.summary !== "object" || Array.isArray(parsed.summary)) {
+    errors.push("Missing summary object");
+  } else {
+    const summary = parsed.summary as Record<string, unknown>;
+    if (!Array.isArray(summary.topics_covered)) {
+      errors.push("Missing summary.topics_covered array");
+    }
+    if (
+      summary.performance_rating !== "needs_work" &&
+      summary.performance_rating !== "good" &&
+      summary.performance_rating !== "excellent"
+    ) {
+      errors.push("Invalid summary.performance_rating");
+    }
+    if (typeof summary.next_session_hint !== "string") {
+      errors.push("Missing summary.next_session_hint string");
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
 /**
  * Generate feedback for a conversation session.
  * `context` can be a scenario ({ title, description }) or an ongoing chat ({ name, persona }).
@@ -2014,7 +2043,7 @@ Focus on:
 
 Be encouraging but honest.`;
 
-  return callTaskSingleTurn(
+  const firstResponse = await callTaskSingleTurn(
     "feedback",
     systemPrompt,
     [{ id: "feedback-request", role: "user", content: userMessage, timestamp: "" }],
@@ -2025,6 +2054,47 @@ Be encouraging but honest.`;
       subject: "the session feedback",
       emptyAnthropicError: "No text content in feedback response",
     }
+  );
+
+  const firstValidation = validateFeedbackJsonPayload(firstResponse);
+  if (firstValidation.valid) {
+    return firstResponse;
+  }
+
+  const repairMessage =
+    `Your previous JSON feedback failed validation (${firstValidation.errors.join("; ")}).\n` +
+    `Repair it into a single valid JSON object matching the exact schema without changing the pedagogical analysis.\n\n` +
+    `PREVIOUS RESPONSE:\n${firstResponse}`;
+
+  const repairedResponse = await callTaskSingleTurn(
+    "feedback",
+    systemPrompt,
+    [{ id: "feedback-repair-request", role: "user", content: repairMessage, timestamp: "" }],
+    {
+      maxTokens: 4096,
+      requestKind: "structured",
+      temperature: TASK_TEMPERATURES.structured,
+      responseSchema: FEEDBACK_RESPONSE_SCHEMA,
+      subject: "the session feedback",
+      emptyAnthropicError: "No text content in feedback response",
+    }
+  );
+
+  const repairedValidation = validateFeedbackJsonPayload(repairedResponse);
+  if (repairedValidation.valid) {
+    return repairedResponse;
+  }
+
+  // Return repaired response if it is at least parseable JSON so caller's tolerant parser can use it;
+  // otherwise fail clearly instead of returning broken text.
+  if (parseLooseJsonObject(extractRawJsonObject(repairedResponse))) {
+    return repairedResponse;
+  }
+  if (parseLooseJsonObject(extractRawJsonObject(firstResponse))) {
+    return firstResponse;
+  }
+  throw new ClaudeError(
+    `Failed to generate valid feedback JSON after retry (${repairedValidation.errors.join("; ")})`
   );
 }
 

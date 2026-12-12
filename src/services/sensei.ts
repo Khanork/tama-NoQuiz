@@ -1,13 +1,16 @@
 import { getAppLocale } from "@/services/app-config";
 import { emitDataChanged } from "@/services/app-events";
 import { formatLocalDate } from "@/services/local-date";
+import { extractJsonObject, parseLooseJsonObject } from "@/services/json-utils";
 import {
   getContextMessages,
   resolveTaskTarget,
   sendMessage,
   sendMessageWithTools,
+  sendStructuredMessage,
   shouldUseToolCalling,
   summarizeSenseiConversation,
+  type JsonSchemaRequest,
 } from "@/services/claude";
 import { getActiveStudyPlan } from "@/services/study-plan";
 import { SENSEI_TOOLS } from "@/services/tools";
@@ -369,33 +372,61 @@ function shouldCreateSenseiQuiz(text: string): boolean {
   return SENSEI_QUIZ_REQUEST_REGEX.test(trimmed);
 }
 
-function extractJsonObject(text: string): string {
-  const trimmed = text.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) {
-    return fenced[1].trim();
-  }
-
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    return trimmed.slice(start, end + 1);
-  }
-
-  return trimmed;
-}
-
-function parseLooseJsonObject(text: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    try {
-      return JSON.parse(text.replace(/,\s*([}\]])/g, "$1")) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  }
-}
+export const SENSEI_QUIZ_RESPONSE_SCHEMA: JsonSchemaRequest = {
+  name: "tama_sensei_quiz",
+  schema: {
+    type: "object",
+    properties: {
+      reply: { type: "string" },
+      quiz: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          titleReading: { type: "string" },
+          instructions: { type: "string" },
+          instructionsReading: { type: "string" },
+          questions: {
+            type: "array",
+            minItems: MIN_SENSEI_QUIZ_QUESTIONS,
+            maxItems: MAX_SENSEI_QUIZ_QUESTIONS,
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                type: { type: "string", enum: ["multiple_choice", "fill_blank", "dropdown"] },
+                prompt: { type: "string" },
+                promptReading: { type: "string" },
+                options: { type: "array", items: { type: "string" } },
+                optionReadings: { type: "array", items: { type: "string" } },
+                correctAnswer: { type: "string" },
+                correctAnswerReading: { type: "string" },
+                explanation: { type: "string" },
+                explanationReading: { type: "string" },
+              },
+              required: [
+                "id",
+                "type",
+                "prompt",
+                "promptReading",
+                "options",
+                "optionReadings",
+                "correctAnswer",
+                "correctAnswerReading",
+                "explanation",
+                "explanationReading",
+              ],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["title", "titleReading", "instructions", "instructionsReading", "questions"],
+        additionalProperties: false,
+      },
+    },
+    required: ["reply", "quiz"],
+    additionalProperties: false,
+  },
+};
 
 function normalizeQuizOption(value: unknown): string | null {
   if (typeof value === "string" && value.trim()) {
@@ -564,8 +595,20 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
     return null;
   }
 
-  if ((type === "multiple_choice" || type === "dropdown") && (!options || options.length < 2)) {
-    return null;
+  const normalizedOptions =
+    type === "fill_blank"
+      ? undefined
+      : options
+        ? Array.from(new Set(options))
+        : undefined;
+
+  if (type === "multiple_choice" || type === "dropdown") {
+    if (!normalizedOptions || normalizedOptions.length < 2) {
+      return null;
+    }
+    if (!normalizedOptions.includes(correctAnswer)) {
+      return null;
+    }
   }
 
   return {
@@ -573,9 +616,9 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
     prompt,
     promptReading: promptReading || undefined,
     type,
-    options,
+    options: normalizedOptions,
     optionReadings:
-      optionReadings && (!options || optionReadings.length === options.length)
+      optionReadings && normalizedOptions && optionReadings.length === normalizedOptions.length
         ? optionReadings
         : undefined,
     correctAnswer,
@@ -585,18 +628,23 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
   };
 }
 
-function parseGeneratedSenseiQuiz(raw: string): {
+export interface ParsedSenseiQuiz {
   introMessage: string;
   title: string;
   titleReading?: string;
   instructions: string;
   instructionsReading?: string;
   questions: QuizQuestion[];
-} | null {
+}
+
+export function validateGeneratedSenseiQuiz(raw: string): {
+  parsed: ParsedSenseiQuiz | null;
+  errors: string[];
+} {
   const extracted = extractJsonObject(raw);
   const parsed = parseLooseJsonObject(extracted);
   if (!parsed) {
-    return null;
+    return { parsed: null, errors: ["Response is not valid JSON"] };
   }
 
   const quizRecord =
@@ -641,29 +689,46 @@ function parseGeneratedSenseiQuiz(raw: string): {
         ? quizRecord.quizQuestions
         : Array.isArray(quizRecord.quiz_questions)
           ? quizRecord.quiz_questions
-      : null;
+          : null;
 
   if (!rawQuestions || rawQuestions.length === 0) {
-    return null;
+    return { parsed: null, errors: ["Missing quiz.questions array"] };
   }
 
-  const questions = rawQuestions
-    .map((question, index) => parseQuizQuestion(question, index))
-    .filter((question): question is QuizQuestion => Boolean(question))
-    .slice(0, MAX_SENSEI_QUIZ_QUESTIONS);
+  const errors: string[] = [];
+  const questions: QuizQuestion[] = [];
+  rawQuestions.forEach((question, index) => {
+    const validQuestion = parseQuizQuestion(question, index);
+    if (validQuestion) {
+      questions.push(validQuestion);
+    } else {
+      errors.push(`Question #${index + 1} is invalid or its correctAnswer is not in options`);
+    }
+  });
 
-  if (questions.length < MIN_SENSEI_QUIZ_QUESTIONS) {
-    return null;
+  const cappedQuestions = questions.slice(0, MAX_SENSEI_QUIZ_QUESTIONS);
+  if (cappedQuestions.length < MIN_SENSEI_QUIZ_QUESTIONS) {
+    errors.push(
+      `Only ${cappedQuestions.length} valid question(s); need at least ${MIN_SENSEI_QUIZ_QUESTIONS}`
+    );
+    return { parsed: null, errors };
   }
 
   return {
-    introMessage,
-    title: title || "Practice Drill",
-    titleReading: titleReading || undefined,
-    instructions,
-    instructionsReading: instructionsReading || undefined,
-    questions,
+    parsed: {
+      introMessage,
+      title: title || "Practice Drill",
+      titleReading: titleReading || undefined,
+      instructions,
+      instructionsReading: instructionsReading || undefined,
+      questions: cappedQuestions,
+    },
+    errors: [],
   };
+}
+
+export function parseGeneratedSenseiQuiz(raw: string): ParsedSenseiQuiz | null {
+  return validateGeneratedSenseiQuiz(raw).parsed;
 }
 
 function buildSenseiQuizPrompt(context: SenseiRequestContext, thread: SenseiThread, accountSummary: string): string {
@@ -740,7 +805,7 @@ If the provided draft uses a close-but-invalid shape, repair it into the exact s
 - Return ONLY valid JSON.`;
 }
 
-async function generateSenseiQuiz(
+export async function generateSenseiQuiz(
   request: string,
   context: SenseiRequestContext,
   thread: SenseiThread,
@@ -748,36 +813,54 @@ async function generateSenseiQuiz(
 ): Promise<Quiz> {
   const systemPrompt = buildSenseiQuizPrompt(context, thread, accountSummary);
   const userMessage = `Create a standalone quiz for this request:\n${request}`;
-  const rawResponse = await sendMessage(
+  const rawResponse = await sendStructuredMessage(
     [{ id: "sensei-quiz-request", role: "user", content: userMessage, timestamp: new Date().toISOString() }],
-    systemPrompt
+    systemPrompt,
+    {
+      task: "quiz",
+      responseSchema: SENSEI_QUIZ_RESPONSE_SCHEMA,
+      maxTokens: 2800,
+      subject: "the quiz",
+    }
   );
-  let parsed = parseGeneratedSenseiQuiz(rawResponse);
+  let validation = validateGeneratedSenseiQuiz(rawResponse);
 
-  if (!parsed) {
-    console.warn("Invalid Sensei quiz response:", rawResponse);
+  if (!validation.parsed) {
+    console.warn("Sensei quiz validation failed; retrying once:", validation.errors.join("; "));
 
-    const repairedRawResponse = await sendMessage(
+    const repairedRawResponse = await sendStructuredMessage(
       [
         {
           id: "sensei-quiz-repair-request",
           role: "user",
           content:
             `Repair this quiz response into valid JSON for the original request.\n\n` +
+            `VALIDATION ERRORS:\n${validation.errors.join("\n")}\n\n` +
             `ORIGINAL REQUEST:\n${request}\n\n` +
             `INVALID QUIZ RESPONSE:\n${rawResponse}`,
           timestamp: new Date().toISOString(),
         },
       ],
-      buildSenseiQuizRepairPrompt(context, thread, accountSummary)
+      buildSenseiQuizRepairPrompt(context, thread, accountSummary),
+      {
+        task: "quiz",
+        responseSchema: SENSEI_QUIZ_RESPONSE_SCHEMA,
+        maxTokens: 2800,
+        subject: "the quiz",
+      }
     );
-    parsed = parseGeneratedSenseiQuiz(repairedRawResponse);
+    validation = validateGeneratedSenseiQuiz(repairedRawResponse);
 
-    if (!parsed) {
-      console.warn("Failed to repair Sensei quiz response:", repairedRawResponse);
+    if (!validation.parsed) {
+      console.warn(
+        "Sensei quiz repair failed after retry:",
+        validation.errors.join("; ")
+      );
       throw new Error("Failed to generate a valid quiz.");
     }
   }
+
+  const parsed = validation.parsed;
 
   const now = new Date().toISOString();
   const quiz: Quiz = {
