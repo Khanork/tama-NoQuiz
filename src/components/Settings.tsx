@@ -11,6 +11,8 @@ import { Toast } from "@/components/ui/toast";
 import { useI18n } from "@/i18n";
 import { ChevronDown, Copy, RefreshCw, Trash2 } from "lucide-react";
 import {
+  DEFAULT_LOCAL_BASE_URL,
+  DEFAULT_LOCAL_MODEL,
   getApiKey,
   setApiKey,
   clearApiKey,
@@ -27,9 +29,16 @@ import {
   setLocalModel,
   getLocalApiKey,
   setLocalApiKey,
+  isLocalToolsEnabled,
+  setLocalToolsEnabled,
+  clearLocalConfig,
+  getTaskModelRouting,
+  setTaskModelRouting,
+  clearTaskModelRouting,
   listLocalModels,
   type LLMProvider as LLMProviderType,
 } from "@/services/claude";
+import { TaskModelRoutingSection } from "@/components/settings/TaskModelRoutingSection";
 import {
   clearModelCompatibilityPreferences,
   getOpenRouterModelCapabilities,
@@ -96,7 +105,7 @@ import {
   setFontScale,
 } from "@/services/display";
 import { setApiOnboardingDismissed } from "@/services/app-config";
-import type { JLPTLevel, ResponseLength } from "@/types";
+import type { JLPTLevel, ResponseLength, TaskModelRouting } from "@/types";
 
 const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
   { value: "light", label: "Light" },
@@ -238,6 +247,9 @@ export function Settings() {
   const [localApiKey, setLocalApiKeyState] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [loadingLocalModels, setLoadingLocalModels] = useState(false);
+  const [localToolsEnabled, setLocalToolsEnabledState] = useState(isLocalToolsEnabled());
+  const [taskModelRouting, setTaskModelRoutingState] =
+    useState<TaskModelRouting>(getTaskModelRouting());
   const [openrouterCapabilities, setOpenrouterCapabilities] =
     useState<OpenRouterModelCapabilities | null>(null);
   const [loadingOpenrouterCapabilities, setLoadingOpenrouterCapabilities] = useState(false);
@@ -346,6 +358,8 @@ export function Settings() {
     setLocalBaseUrlState(getLocalBaseUrl());
     setLocalModelState(getLocalModel());
     setLocalApiKeyState(getLocalApiKey() ?? "");
+    setLocalToolsEnabledState(isLocalToolsEnabled());
+    setTaskModelRoutingState(getTaskModelRouting());
     setLlmProviderState(getLLMProvider());
     setSelectedVoiceId(getDefaultVoiceId());
     setTtsEngine(getStoredEngineType());
@@ -828,6 +842,18 @@ export function Settings() {
     setAutomaticModelRecoveryEnabled(enabled);
   };
 
+  const handleLocalToolsEnabledChange = (enabled: boolean) => {
+    setLocalToolsEnabledState(enabled);
+    setLocalToolsEnabled(enabled);
+  };
+
+  const handleTaskModelRoutingChange = (next: TaskModelRouting) => {
+    setTaskModelRoutingState(next);
+    setTaskModelRouting(next);
+    setMessage({ type: "success", text: t("settings.taskRoutingSaved") });
+    setTimeout(() => setMessage(null), 2500);
+  };
+
   const handleLoadLocalModels = async () => {
     const baseUrl = localBaseUrl.trim();
     if (!baseUrl) {
@@ -928,7 +954,14 @@ export function Settings() {
       clearApiKey();
       clearOpenAIApiKey();
       clearOpenRouterApiKey();
+      clearLocalConfig();
+      clearTaskModelRouting();
       clearModelCompatibilityPreferences();
+      setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
+      setLocalModelState(DEFAULT_LOCAL_MODEL);
+      setLocalApiKeyState("");
+      setLocalToolsEnabledState(false);
+      setTaskModelRoutingState({});
       setReasoningPreferenceState("auto");
       setAutomaticModelRecoveryState(true);
       setOpenrouterCapabilities(null);
@@ -962,6 +995,14 @@ export function Settings() {
     try {
       const text = await file.text();
       await restoreAccountBackupFromText(text);
+      setLlmProviderState(getLLMProvider());
+      setOpenrouterModelState(getOpenRouterModel());
+      setLocalBaseUrlState(getLocalBaseUrl());
+      setLocalModelState(getLocalModel());
+      setLocalToolsEnabledState(isLocalToolsEnabled());
+      setTaskModelRoutingState(getTaskModelRouting());
+      setReasoningPreferenceState(getReasoningPreference());
+      setAutomaticModelRecoveryState(isAutomaticModelRecoveryEnabled());
       setMessage({ type: "success", text: t("settings.accountRestored") });
       setTimeout(() => setMessage(null), 3000);
     } catch (err) {
@@ -1611,7 +1652,7 @@ export function Settings() {
                     <div className="flex gap-2">
                       <Input
                         list="local-llm-models"
-                        placeholder="llama3.2"
+                        placeholder={DEFAULT_LOCAL_MODEL}
                         value={localModel}
                         onChange={(e) => setLocalModelState(e.target.value)}
                         className="flex-1"
@@ -1651,8 +1692,46 @@ export function Settings() {
                     />
                   }
                 />
+
+                <div className="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+                  {t("settings.localContextHelp")}
+                </div>
+
+                <SettingRow
+                  htmlFor="local-tools-enabled"
+                  label={t("settings.localToolsEnabled")}
+                  description={t("settings.localToolsEnabledDescription")}
+                  controlClassName="lg:min-w-0 lg:max-w-none"
+                  control={
+                    <div className="flex h-9 items-center justify-start lg:justify-end">
+                      <input
+                        type="checkbox"
+                        id="local-tools-enabled"
+                        checked={localToolsEnabled}
+                        onChange={(event) => handleLocalToolsEnabledChange(event.target.checked)}
+                        className="border-input h-4 w-4 rounded"
+                      />
+                    </div>
+                  }
+                />
               </div>
             )}
+
+            <TaskModelRoutingSection
+              mainProvider={llmProvider}
+              routing={taskModelRouting}
+              onChangeRouting={handleTaskModelRoutingChange}
+              defaultLocalModel={localModel || DEFAULT_LOCAL_MODEL}
+              defaultOpenRouterModel={openrouterModel || getOpenRouterModel()}
+              hasAnthropicKey={Boolean(getApiKey()?.trim())}
+              hasOpenRouterKey={Boolean(getOpenRouterApiKey()?.trim())}
+              anthropicKeyInput={anthropicKey}
+              onChangeAnthropicKey={setAnthropicKeyState}
+              onSaveAnthropicKey={handleSaveAnthropicKey}
+              openRouterKeyInput={openrouterKey}
+              onChangeOpenRouterKey={setOpenrouterKeyState}
+              onSaveOpenRouterKey={handleSaveOpenrouterKey}
+            />
 
             {llmProvider !== "anthropic" && (
               <div className="divide-y divide-border border-t border-border pt-3">
