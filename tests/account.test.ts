@@ -62,25 +62,39 @@ describe("account.ts", () => {
     vi.unstubAllGlobals();
   });
 
-  it("accepts legacy v1.3.9 backups without vocab.repetitions or preferences.voiceInputMode", () => {
+  it("accepts legacy v1.3.9 backups without vocab.repetitions, voiceInputMode, localToolsEnabled, or taskModelRouting", () => {
     const legacy = makeLegacyBackupObject();
     const validated = validateAccountBundle(legacy);
     expect(validated.vocabulary).toHaveLength(1);
     expect(validated.vocabulary[0].word).toBe("予約");
     expect(validated.preferences.voiceInputMode).toBeUndefined();
+    expect(validated.preferences.localToolsEnabled).toBeUndefined();
+    expect(validated.preferences.taskModelRouting).toBeUndefined();
   });
 
-  it("accepts modern backups containing repetitions and voiceInputMode", () => {
+  it("accepts modern backups containing repetitions, voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
     const modern = makeLegacyBackupObject();
     Object.assign(modern.vocabulary[0], { repetitions: 3 });
-    Object.assign(modern.preferences, { voiceInputMode: "push-to-talk" });
+    Object.assign(modern.preferences, {
+      voiceInputMode: "push-to-talk",
+      localToolsEnabled: true,
+      taskModelRouting: {
+        feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+        quiz: { provider: "anthropic" },
+      },
+    });
 
     const validated = validateAccountBundle(modern);
     expect(validated.vocabulary[0].repetitions).toBe(3);
     expect(validated.preferences.voiceInputMode).toBe("push-to-talk");
+    expect(validated.preferences.localToolsEnabled).toBe(true);
+    expect(validated.preferences.taskModelRouting).toEqual({
+      feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+      quiz: { provider: "anthropic" },
+    });
   });
 
-  it("rejects invalid schemaVersion, corrupt vocab items, or invalid voiceInputMode", () => {
+  it("rejects invalid schemaVersion, corrupt vocab items, invalid voiceInputMode, or invalid taskModelRouting", () => {
     expect(() => validateAccountBundle(null)).toThrow(/valid account object/i);
     expect(() =>
       validateAccountBundle({ ...makeLegacyBackupObject(), schemaVersion: 2 })
@@ -93,18 +107,35 @@ describe("account.ts", () => {
     const badRepetitions = makeLegacyBackupObject();
     Object.assign(badRepetitions.vocabulary[0], { repetitions: "two" });
     expect(() => validateAccountBundle(badRepetitions)).toThrow(/missing required/i);
+
+    const badRoutingTask = makeLegacyBackupObject();
+    Object.assign(badRoutingTask.preferences, {
+      taskModelRouting: { unknownTask: { provider: "local" } },
+    });
+    expect(() => validateAccountBundle(badRoutingTask)).toThrow(/missing required/i);
+
+    const badRoutingProvider = makeLegacyBackupObject();
+    Object.assign(badRoutingProvider.preferences, {
+      taskModelRouting: { feedback: { provider: "invalid-provider" } },
+    });
+    expect(() => validateAccountBundle(badRoutingProvider)).toThrow(/missing required/i);
   });
 
-  it("round-trips AccountPreferences including voiceInputMode through localStorage", () => {
+  it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
     installMockBrowserStorage();
 
     applyAccountPreferences({
       appLocale: "es",
       apiOnboardingDismissed: true,
-      llmProvider: "openrouter",
+      llmProvider: "local",
       openRouterModel: "openai/gpt-4o-mini",
-      localBaseUrl: "http://localhost:11434/v1",
-      localModel: "qwen2.5",
+      localBaseUrl: "http://127.0.0.1:11434/v1",
+      localModel: "gemma4:e2b",
+      localToolsEnabled: true,
+      taskModelRouting: {
+        feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+        quiz: { provider: "anthropic" },
+      },
       reasoningPreference: "low",
       automaticModelRecovery: false,
       displayMode: "dark",
@@ -120,10 +151,15 @@ describe("account.ts", () => {
     expect(loaded).toMatchObject({
       appLocale: "es",
       apiOnboardingDismissed: true,
-      llmProvider: "openrouter",
+      llmProvider: "local",
       openRouterModel: "openai/gpt-4o-mini",
-      localBaseUrl: "http://localhost:11434/v1",
-      localModel: "qwen2.5",
+      localBaseUrl: "http://127.0.0.1:11434/v1",
+      localModel: "gemma4:e2b",
+      localToolsEnabled: true,
+      taskModelRouting: {
+        feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+        quiz: { provider: "anthropic" },
+      },
       reasoningPreference: "low",
       automaticModelRecovery: false,
       displayMode: "dark",
@@ -134,5 +170,11 @@ describe("account.ts", () => {
       transcriptionEngine: "openai",
       voiceInputMode: "push-to-talk",
     });
+
+    // Restoring a legacy backup without localToolsEnabled / taskModelRouting resets them cleanly
+    applyAccountPreferences(makeLegacyBackupObject().preferences as Parameters<typeof applyAccountPreferences>[0]);
+    const afterLegacyRestore = getAccountPreferences();
+    expect(afterLegacyRestore.localToolsEnabled).toBe(false);
+    expect(afterLegacyRestore.taskModelRouting).toBeUndefined();
   });
 });
