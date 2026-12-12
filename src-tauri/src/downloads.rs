@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -463,11 +463,127 @@ pub fn extract_7z_reader_safe<R: Read + Seek>(reader: R, dest_dir: &Path) -> Res
     .map_err(|e| format!("7z extraction failed: {e}"))
 }
 
-/// Safely extract a single `.7z` / `.7z.001` archive file into `dest_dir`.
+/// Sequential `Read + Seek` view across split multi-volume archive files
+/// (e.g. `.7z.001`, `.7z.002`, ...) without concatenating files on disk.
+pub struct MultiVolumeReader {
+    parts: Vec<(File, u64, u64)>, // (file, start_offset, part_len)
+    total_len: u64,
+    pos: u64,
+}
+
+impl MultiVolumeReader {
+    pub fn open(paths: &[PathBuf]) -> std::io::Result<Self> {
+        if paths.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "MultiVolumeReader requires at least one volume file",
+            ));
+        }
+
+        let mut parts = Vec::with_capacity(paths.len());
+        let mut offset = 0u64;
+        for path in paths {
+            let file = File::open(path)?;
+            let len = file.metadata()?.len();
+            parts.push((file, offset, len));
+            offset = offset.checked_add(len).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Combined volume size overflowed u64",
+                )
+            })?;
+        }
+
+        Ok(Self {
+            parts,
+            total_len: offset,
+            pos: 0,
+        })
+    }
+}
+
+impl Read for MultiVolumeReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total_len {
+            return Ok(0);
+        }
+
+        for (file, start, len) in &mut self.parts {
+            let end = *start + *len;
+            if self.pos >= *start && self.pos < end {
+                let local_offset = self.pos - *start;
+                let max_read = ((end - self.pos) as usize).min(buf.len());
+                file.seek(SeekFrom::Start(local_offset))?;
+                let n = file.read(&mut buf[..max_read])?;
+                self.pos += n as u64;
+                return Ok(n);
+            }
+        }
+
+        Ok(0)
+    }
+}
+
+impl Seek for MultiVolumeReader {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let next = match style {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(delta) => self.total_len.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+        };
+
+        let Some(new_pos) = next else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid seek to a negative or overflowing position",
+            ));
+        };
+
+        self.pos = new_pos;
+        Ok(self.pos)
+    }
+}
+
+/// Discover consecutive split-volume files when `first_path` ends with `.001`
+/// (e.g. `archive.7z.001`, `archive.7z.002`, ...).
+pub fn discover_volume_parts(first_path: &Path) -> Vec<PathBuf> {
+    let mut parts = vec![first_path.to_path_buf()];
+    let Some(file_name) = first_path.file_name().and_then(|n| n.to_str()) else {
+        return parts;
+    };
+    let Some(prefix) = file_name.strip_suffix(".001") else {
+        return parts;
+    };
+
+    for idx in 2..=999 {
+        let candidate = first_path.with_file_name(format!("{prefix}.{idx:03}"));
+        if candidate.exists() {
+            parts.push(candidate);
+        } else {
+            break;
+        }
+    }
+    parts
+}
+
+/// Safely extract a single `.7z` / `.7z.001` archive (or consecutive split
+/// `.7z.001`/`.7z.002` volumes) into `dest_dir`.
 pub fn extract_7z_file_safe(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = File::open(archive_path)
-        .map_err(|e| format!("Failed to open archive '{}': {e}", archive_path.display()))?;
-    extract_7z_reader_safe(file, dest_dir)
+    let parts = discover_volume_parts(archive_path);
+    if parts.len() == 1 {
+        let file = File::open(archive_path)
+            .map_err(|e| format!("Failed to open archive '{}': {e}", archive_path.display()))?;
+        extract_7z_reader_safe(file, dest_dir)
+    } else {
+        let reader = MultiVolumeReader::open(&parts).map_err(|e| {
+            format!(
+                "Failed to open multi-volume archive '{}' ({} parts): {e}",
+                archive_path.display(),
+                parts.len()
+            )
+        })?;
+        extract_7z_reader_safe(reader, dest_dir)
+    }
 }
 
 #[cfg(test)]
@@ -653,6 +769,54 @@ mod tests {
         assert_eq!(
             std::fs::read_link(dest.join("engine/libfoo.so")).expect("read_link"),
             PathBuf::from("libs/libfoo.so.1")
+        );
+    }
+
+    #[test]
+    fn extract_handles_multi_volume_7z_001_002_parts() {
+        let tmp = TempDir::new("multivolume");
+        let dest = tmp.path.join("extract");
+
+        let payload: Vec<u8> = (0..32_768).map(|i| ((i * 31 + 7) % 251) as u8).collect();
+        let archive_bytes = build_7z_in_memory(vec![
+            (
+                file_entry("dir/greeting.txt", Some(0o100644)),
+                Some(b"konnichiwa multi-volume!"),
+            ),
+            (
+                file_entry("dir/payload.bin", Some(0o100644)),
+                Some(&payload),
+            ),
+        ]);
+
+        // Split raw archive bytes into 2 volumes (.7z.001 and .7z.002)
+        let split_at = archive_bytes.len() / 2;
+        assert!(split_at > 0 && split_at < archive_bytes.len());
+        let part1 = tmp.path.join("voicevox.7z.001");
+        let part2 = tmp.path.join("voicevox.7z.002");
+        std::fs::write(&part1, &archive_bytes[..split_at]).expect("write .001");
+        std::fs::write(&part2, &archive_bytes[split_at..]).expect("write .002");
+
+        assert_eq!(discover_volume_parts(&part1), vec![part1.clone(), part2.clone()]);
+
+        // Verify MultiVolumeReader seek across boundary before extracting
+        let mut reader = MultiVolumeReader::open(&[part1.clone(), part2]).expect("open volumes");
+        assert_eq!(
+            reader.seek(SeekFrom::End(-4)).expect("seek from end"),
+            (archive_bytes.len() - 4) as u64
+        );
+        let mut tail = [0u8; 4];
+        reader.read_exact(&mut tail).expect("read tail");
+        assert_eq!(&tail, &archive_bytes[archive_bytes.len() - 4..]);
+
+        extract_7z_file_safe(&part1, &dest).expect("multi-volume extraction must succeed");
+        assert_eq!(
+            std::fs::read(dest.join("dir/greeting.txt")).expect("read greeting"),
+            b"konnichiwa multi-volume!"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("dir/payload.bin")).expect("read payload"),
+            payload
         );
     }
 }
