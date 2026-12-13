@@ -15,6 +15,24 @@ const SELECTED_MODEL_FILE: &str = "selected_model.txt";
 const WHISPER_CPU_THREADS_FILE: &str = "cpu_num_threads.txt";
 const MAX_DIAGNOSTIC_ENTRIES: usize = 25;
 const MAX_INITIAL_PROMPT_CHARS: usize = 240;
+/// Minimum RMS energy for 16 kHz mono f32 PCM to be treated as non-silent speech.
+pub const MIN_SPEECH_RMS: f32 = 0.002;
+/// Skip Whisper segments whose `no_speech_probability` meets or exceeds this threshold.
+pub const MAX_SEGMENT_NO_SPEECH_PROB: f32 = 0.70;
+
+pub fn pcm_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            let v = s as f64;
+            v * v
+        })
+        .sum();
+    (sum_sq / samples.len() as f64).sqrt() as f32
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct WhisperModelSpec {
@@ -914,16 +932,135 @@ fn collapse_repeated_clauses(sentence: &str) -> String {
     sentence.to_string()
 }
 
-/// Filter common Whisper Japanese hallucinations and collapse consecutive exact
-/// duplicate sentences (e.g. "よろしくお願いします。よろしくお願いします。").
-pub fn filter_whisper_hallucination(raw: &str) -> String {
+fn normalize_for_prompt_compare(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '。' | '、'
+                        | '！'
+                        | '？'
+                        | '!'
+                        | '?'
+                        | '.'
+                        | ','
+                        | '…'
+                        | '・'
+                        | '-'
+                        | 'ー'
+                        | '〜'
+                        | '~'
+                        | '「'
+                        | '」'
+                        | '『'
+                        | '』'
+                        | '（'
+                        | '）'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '【'
+                        | '】'
+                )
+        })
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn char_levenshtein_similarity(a: &str, b: &str) -> f64 {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let max_len = a_chars.len().max(b_chars.len());
+    if max_len == 0 {
+        return 1.0;
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr: Vec<usize> = vec![0; b_chars.len() + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (curr[j] + 1)
+                .min(prev[j + 1] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    1.0 - (prev[b_chars.len()] as f64 / max_len as f64)
+}
+
+/// Detect when Whisper hallucinates all or most of its own `initial_prompt`
+/// (common on silence, mic noise, or very quiet speech on smaller models).
+pub fn is_prompt_echo_hallucination(output: &str, initial_prompt: Option<&str>) -> bool {
+    let Some(prompt_raw) = initial_prompt else {
+        return false;
+    };
+    let norm_out = normalize_for_prompt_compare(output);
+    let norm_prompt = normalize_for_prompt_compare(prompt_raw);
+    let out_len = norm_out.chars().count();
+    let prompt_len = norm_prompt.chars().count();
+    if out_len == 0 || prompt_len == 0 {
+        return false;
+    }
+
+    // 1. Exact echo of the entire prompt or prompt echoed as prefix of output
+    if norm_out == norm_prompt || (prompt_len >= 4 && norm_out.starts_with(&norm_prompt)) {
+        return true;
+    }
+
+    // 2. Output is a substantial contiguous substring/prefix of the prompt
+    if out_len >= 4
+        && norm_prompt.contains(&norm_out)
+        && (out_len as f64 / prompt_len as f64) >= 0.55
+    {
+        return true;
+    }
+
+    // 3. Near-match echo of the full prompt (e.g. 1-2 character variation)
+    if out_len >= 4 && char_levenshtein_similarity(&norm_out, &norm_prompt) >= 0.72 {
+        return true;
+    }
+
+    // 4. Output is solely a concatenation of 2+ distinct prompt clauses/terms
+    let prompt_terms: Vec<String> = prompt_raw
+        .split(['。', '、', '\n', ','])
+        .map(normalize_for_prompt_compare)
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+    if prompt_terms.len() >= 2 {
+        let mut remaining = norm_out.clone();
+        let mut matched_terms = 0usize;
+        for term in &prompt_terms {
+            if remaining.contains(term) {
+                remaining = remaining.replacen(term, "", 1);
+                matched_terms += 1;
+            }
+        }
+        if matched_terms >= 2 && remaining.chars().count() <= 1 {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Filter common Whisper Japanese hallucinations, collapse consecutive exact
+/// duplicate sentences, and reject outputs that echo `initial_prompt`.
+pub fn filter_whisper_hallucination_with_prompt(
+    raw: &str,
+    initial_prompt: Option<&str>,
+) -> String {
     let cleaned = strip_bracketed_non_speech(raw);
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || strip_edge_punctuation(trimmed).is_empty() {
         return String::new();
     }
 
-    if is_known_hallucination_phrase(trimmed) {
+    if is_known_hallucination_phrase(trimmed)
+        || is_prompt_echo_hallucination(trimmed, initial_prompt)
+    {
         return String::new();
     }
 
@@ -932,7 +1069,9 @@ pub fn filter_whisper_hallucination(raw: &str) -> String {
     let mut last_norm: Option<String> = None;
 
     for sentence in sentences {
-        if is_known_hallucination_phrase(&sentence) {
+        if is_known_hallucination_phrase(&sentence)
+            || is_prompt_echo_hallucination(&sentence, initial_prompt)
+        {
             continue;
         }
         let collapsed = collapse_repeated_clauses(&sentence);
@@ -951,11 +1090,19 @@ pub fn filter_whisper_hallucination(raw: &str) -> String {
     }
 
     let joined = kept.join("");
-    if strip_edge_punctuation(&joined).is_empty() {
+    if strip_edge_punctuation(&joined).is_empty()
+        || is_prompt_echo_hallucination(&joined, initial_prompt)
+    {
         String::new()
     } else {
         joined
     }
+}
+
+/// Filter common Whisper Japanese hallucinations and collapse consecutive exact
+/// duplicate sentences (e.g. "よろしくお願いします。よろしくお願いします。").
+pub fn filter_whisper_hallucination(raw: &str) -> String {
+    filter_whisper_hallucination_with_prompt(raw, None)
 }
 
 /// Transcribe 16 kHz mono f32 PCM audio directly in Rust using the pre-loaded
@@ -972,6 +1119,14 @@ pub async fn transcribe_pcm(
 
     if !state.is_loaded() {
         return Err("Whisper model not loaded. Call load_whisper_model first.".to_string());
+    }
+
+    if pcm_rms(&audio_data) < MIN_SPEECH_RMS {
+        log::info!(
+            "Skipping Whisper transcription for near-silent audio ({} samples)",
+            audio_data.len()
+        );
+        return Ok(String::new());
     }
 
     let lang = language.unwrap_or_else(|| "ja".to_string());
@@ -1030,11 +1185,14 @@ pub async fn transcribe_pcm(
 
         let mut text = String::new();
         for segment in loaded.state.as_iter() {
+            if segment.no_speech_probability() >= MAX_SEGMENT_NO_SPEECH_PROB {
+                continue;
+            }
             text.push_str(&segment.to_string());
         }
 
         let raw = text.trim();
-        let filtered = filter_whisper_hallucination(raw);
+        let filtered = filter_whisper_hallucination_with_prompt(raw, prompt.as_deref());
         log::info!(
             "Whisper transcription completed: model={}, backend={}, raw_chars={}, filtered_chars={}",
             loaded.model_id,
@@ -1291,5 +1449,49 @@ mod tests {
                 .count(),
             MAX_INITIAL_PROMPT_CHARS
         );
+    }
+
+    #[test]
+    fn prompt_echo_filter_rejects_prompt_hallucinations_while_preserving_real_speech() {
+        let prompt = Some("カフェで注文。ガン。アイスコーヒー、予約、ひとつください。");
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt(
+                "カフェで注文。ガン。アイスコーヒー、予約、ひとつください。",
+                prompt
+            ),
+            ""
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt(
+                "カフェの注文、ガン、アイスコーヒー、予約、ひとつください",
+                prompt
+            ),
+            ""
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt("カフェで注文。アイスコーヒー、予約。", prompt),
+            ""
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt("病院で診察。", Some("病院で診察。田中。")),
+            ""
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt(
+                "すみません、アイスコーヒーをひとつください。",
+                prompt
+            ),
+            "すみません、アイスコーヒーをひとつください。"
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt("ひとつください。", prompt),
+            "ひとつください。"
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_prompt("こんにちは。", prompt),
+            "こんにちは。"
+        );
+        assert!(pcm_rms(&vec![0.0; 1600]) < MIN_SPEECH_RMS);
+        assert!(pcm_rms(&vec![0.02; 1600]) > MIN_SPEECH_RMS);
     }
 }

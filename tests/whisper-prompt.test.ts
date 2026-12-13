@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 
 describe("buildWhisperInitialPrompt", () => {
-  it("includes scenario title, learner name, and deduplicated vocabulary with Japanese punctuation", () => {
+  it("includes only real scenario title, learner name, and deduplicated vocabulary without generic boilerplate", () => {
     const prompt = buildWhisperInitialPrompt({
       userName: "ガン",
       scenarioTitleJa: "カフェで注文",
@@ -14,9 +14,8 @@ describe("buildWhisperInitialPrompt", () => {
       focusPhrases: ["ひとつください", "アイスコーヒー"],
     });
 
-    expect(prompt).toBe(
-      "日本語の会話。カフェで注文。名前はガン。アイスコーヒー、予約、ひとつください。"
-    );
+    expect(prompt).toBe("カフェで注文。ガン。アイスコーヒー、予約、ひとつください。");
+    expect(prompt).not.toContain("日本語の会話");
   });
 
   it("bounds overly long prompts cleanly within 200 characters", () => {
@@ -30,7 +29,8 @@ describe("buildWhisperInitialPrompt", () => {
     expect(prompt!.endsWith("。")).toBe(true);
   });
 
-  it("still provides a minimal Japanese punctuation hint when optional fields are empty", () => {
-    expect(buildWhisperInitialPrompt({})).toBe("日本語の会話。");
+  it("returns undefined when no real scenario or vocabulary hints exist", () => {
+    expect(buildWhisperInitialPrompt({})).toBeUndefined();
+    expect(buildWhisperInitialPrompt({ scenarioTitleJa: "   ", dueVocab: [] })).toBeUndefined();
   });
 });

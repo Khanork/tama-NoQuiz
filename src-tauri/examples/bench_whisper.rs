@@ -41,7 +41,10 @@ fn run_single(
     audio: &[f32],
     threads: i32,
     initial_prompt: Option<&str>,
-) -> Result<(u128, String), String> {
+) -> Result<(u128, String, f32), String> {
+    if app_lib::whisper::pcm_rms(audio) < app_lib::whisper::MIN_SPEECH_RMS {
+        return Ok((0, String::new(), 1.0));
+    }
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some("ja"));
     params.set_n_threads(threads);
@@ -64,10 +67,18 @@ fn run_single(
     let elapsed_ms = t0.elapsed().as_millis();
 
     let mut text = String::new();
+    let mut max_nsp: f32 = 0.0;
     for seg in state.as_iter() {
+        let nsp = seg.no_speech_probability();
+        if nsp > max_nsp {
+            max_nsp = nsp;
+        }
+        if nsp >= app_lib::whisper::MAX_SEGMENT_NO_SPEECH_PROB {
+            continue;
+        }
         text.push_str(&seg.to_string());
     }
-    Ok((elapsed_ms, text.trim().to_string()))
+    Ok((elapsed_ms, text.trim().to_string(), max_nsp))
 }
 
 fn main() {
@@ -152,7 +163,13 @@ fn main() {
         clips.len()
     );
 
-    let prompt = "趣味は漫画を読むことです。アイスコーヒーをひとつください。いいえ、日本にいません。今ベトナムにいます。京都、のどが痛い、よろしくお願いします。";
+    let prompt_env = env::var("WHISPER_PROMPT").ok();
+    let default_prompt = "趣味は漫画を読むことです。アイスコーヒーをひとつください。いいえ、日本にいません。今ベトナムにいます。京都、のどが痛い、よろしくお願いします。";
+    let active_prompt: Option<&str> = match prompt_env.as_deref() {
+        Some("") => None,
+        Some(custom) => Some(custom),
+        None => Some(default_prompt),
+    };
 
     for model_path in &args[2..] {
         let path = Path::new(model_path);
@@ -182,7 +199,7 @@ fn main() {
         if !prompt_only {
             println!("  -- Reusable state (no prompt) --");
             for (name, pcm, dur_s) in &clips {
-                let (ms, text) = run_single(&mut state, pcm, threads, None).expect("transcribe");
+                let (ms, text, _nsp) = run_single(&mut state, pcm, threads, None).expect("transcribe");
                 total_ms += ms;
                 println!("    [{name}] ({dur_s:.2}s) -> {ms}ms (RTF={:.2}) | {text}", (ms as f64 / 1000.0) / dur_s);
             }
@@ -197,9 +214,12 @@ fn main() {
         let mut total_ms_p: u128 = 0;
         println!("  -- Reusable state (with initial_prompt) --");
         for (name, pcm, dur_s) in &clips {
-            let (ms, text) = run_single(&mut state, pcm, threads, Some(prompt)).expect("transcribe");
+            let (ms, raw_text, nsp) = run_single(&mut state, pcm, threads, active_prompt).expect("transcribe");
+            let filtered = app_lib::whisper::filter_whisper_hallucination_with_prompt(&raw_text, active_prompt);
             total_ms_p += ms;
-            println!("    [{name}] ({dur_s:.2}s) -> {ms}ms | {text}");
+            println!(
+                "    [{name}] ({dur_s:.2}s) -> {ms}ms | nsp={nsp:.2} | raw={raw_text} | filtered={filtered}"
+            );
         }
         println!(
             "  Summary (with prompt): total_ms={total_ms_p}ms, avg_ms={:.0}ms, RTF={:.3}",

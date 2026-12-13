@@ -15,11 +15,12 @@ function cleanPart(raw?: string): string {
 }
 
 /**
- * Build a concise Japanese `initial_prompt` for Whisper using scenario context,
- * learner name, and due SRS vocabulary / focus phrases.
+ * Build a concise Japanese `initial_prompt` for Whisper using ONLY real
+ * scenario context, learner/persona names, and due SRS vocabulary / focus phrases.
  *
- * Including natural Japanese punctuation (`、` / `。`) also guides Whisper to
- * emit punctuated Japanese instead of unpunctuated kana/romaji streams.
+ * Generic filler phrases (such as "日本語の会話") are intentionally omitted
+ * because small local Whisper models frequently hallucinate boilerplate prompts
+ * verbatim on silence or quiet speech. Returns `undefined` when no real hints exist.
  */
 export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | undefined {
   const sections: string[] = [];
@@ -31,8 +32,6 @@ export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | u
     seen.add(cleaned);
     sections.push(cleaned);
   };
-
-  pushUnique("日本語の会話");
 
   const title = cleanPart(input.scenarioTitleJa);
   if (title) {
@@ -46,14 +45,14 @@ export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | u
 
   const userName = cleanPart(input.userName);
   if (userName) {
-    pushUnique(`名前は${userName}`);
+    pushUnique(userName);
   }
 
   const terms: string[] = [];
   const seenTerms = new Set<string>();
   const addTerm = (term?: string) => {
     const cleaned = cleanPart(term);
-    if (!cleaned || seenTerms.has(cleaned)) return;
+    if (!cleaned || seen.has(cleaned) || seenTerms.has(cleaned)) return;
     seenTerms.add(cleaned);
     terms.push(cleaned);
   };
@@ -72,8 +71,10 @@ export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | u
     pushUnique(terms.join("、"));
   }
 
-  // If we only have the default header with no context, still return a concise
-  // Japanese punctuation hint so Whisper favors punctuated Japanese output.
+  if (sections.length === 0) {
+    return undefined;
+  }
+
   let combined = `${sections.join("。")}。`;
   if (combined.length > MAX_PROMPT_LENGTH) {
     combined = combined.slice(0, MAX_PROMPT_LENGTH - 1).replace(/[、。\s]+$/u, "") + "。";

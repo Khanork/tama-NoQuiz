@@ -3,7 +3,7 @@ pub mod downloads;
 mod secrets;
 mod tts_manager;
 mod voice_session;
-mod whisper;
+pub mod whisper;
 
 #[cfg(desktop)]
 use tauri::menu::Menu;
