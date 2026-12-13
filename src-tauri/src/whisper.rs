@@ -568,9 +568,19 @@ pub async fn set_whisper_model(
     let spec = find_model_spec(model_id.trim())
         .ok_or_else(|| format!("Unknown Whisper model id: {}", model_id.trim()))?;
 
+    let path = model_path_for(&app, spec)?;
+    let currently_loaded = state.loaded_meta();
+
+    // Never unload an active model when switching to a model file that has not been downloaded yet.
+    if !path.exists() {
+        if currently_loaded.is_none() {
+            write_selected_model_id(&app, spec.id)?;
+        }
+        return build_model_status(&app, &state);
+    }
+
     write_selected_model_id(&app, spec.id)?;
 
-    let currently_loaded = state.loaded_meta();
     let needs_unload = currently_loaded
         .as_ref()
         .map(|m| m.model_id != spec.id)
@@ -583,34 +593,31 @@ pub async fn set_whisper_model(
         log::info!("Unloaded previous Whisper model before switching to '{}'", spec.id);
     }
 
-    if auto_load.unwrap_or(true) {
-        let path = model_path_for(&app, spec)?;
-        if path.exists()
-            && state
-                .loaded_meta()
-                .as_ref()
-                .map(|m| m.model_id.as_str())
-                != Some(spec.id)
-        {
-            let path_clone = path.clone();
-            let target_id = spec.id.to_string();
-            let bundle = tokio::task::spawn_blocking(move || {
-                load_whisper_bundle(&path_clone, &target_id)
-            })
-            .await
-            .map_err(|e| format!("Task join error: {e}"))??;
+    if auto_load.unwrap_or(true)
+        && state
+            .loaded_meta()
+            .as_ref()
+            .map(|m| m.model_id.as_str())
+            != Some(spec.id)
+    {
+        let path_clone = path.clone();
+        let target_id = spec.id.to_string();
+        let bundle = tokio::task::spawn_blocking(move || {
+            load_whisper_bundle(&path_clone, &target_id)
+        })
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??;
 
-            let meta = LoadedModelMeta {
-                model_id: bundle.model_id.clone(),
-                backend: bundle.backend.clone(),
-            };
-            {
-                let mut engine_guard = state.engine.lock().await;
-                *engine_guard = Some(bundle);
-            }
-            state.set_loaded_meta(Some(meta));
-            log::info!("Loaded switched Whisper model '{}'", spec.id);
+        let meta = LoadedModelMeta {
+            model_id: bundle.model_id.clone(),
+            backend: bundle.backend.clone(),
+        };
+        {
+            let mut engine_guard = state.engine.lock().await;
+            *engine_guard = Some(bundle);
         }
+        state.set_loaded_meta(Some(meta));
+        log::info!("Loaded switched Whisper model '{}'", spec.id);
     }
 
     build_model_status(&app, &state)
@@ -624,12 +631,11 @@ pub async fn load_whisper_model(
 ) -> Result<(), String> {
     let spec = resolve_target_spec(&app, model_id)?;
 
-    if read_selected_model_spec(&app).id != spec.id {
-        write_selected_model_id(&app, spec.id)?;
-    }
-
     if let Some(meta) = state.loaded_meta() {
         if meta.model_id == spec.id {
+            if read_selected_model_spec(&app).id != spec.id {
+                write_selected_model_id(&app, spec.id)?;
+            }
             log::info!("Whisper model '{}' already loaded", spec.id);
             return Ok(());
         }
@@ -663,6 +669,9 @@ pub async fn load_whisper_model(
         *engine_guard = Some(bundle);
     }
     state.set_loaded_meta(Some(meta.clone()));
+    if read_selected_model_spec(&app).id != spec.id {
+        write_selected_model_id(&app, spec.id)?;
+    }
     log::info!(
         "Whisper model '{}' loaded successfully (backend={})",
         meta.model_id,
