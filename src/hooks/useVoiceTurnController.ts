@@ -5,7 +5,9 @@ import {
   POST_TTS_ECHO_GUARD_MS,
   VOICE_CONTINUATION_GRACE_MS,
   canFinalizeVoiceTurn,
+  canInterruptVoiceTurn,
   combineTranscriptParts,
+  isPushToTalkDisabled,
   type VoiceConversationState,
 } from "@/lib/voice-turn";
 import {
@@ -21,7 +23,9 @@ export {
   POST_TTS_ECHO_GUARD_MS,
   VOICE_CONTINUATION_GRACE_MS,
   canFinalizeVoiceTurn,
+  canInterruptVoiceTurn,
   combineTranscriptParts,
+  isPushToTalkDisabled,
   type VoiceConversationState,
 };
 
@@ -337,7 +341,7 @@ export function useVoiceTurnController({
     resume: resumeVAD,
     isPushToTalkActive,
     isPushToTalkFinalizing,
-    beginPushToTalk,
+    beginPushToTalk: rawBeginPushToTalk,
     endPushToTalk,
   } = useVADRecorder({
     recordingMode: voiceInputMode,
@@ -420,8 +424,51 @@ export function useVoiceTurnController({
     isListeningRef.current = isListening;
   }, [isListening]);
 
-  const pushToTalkDisabled =
-    conversationState !== "listening" || !isListening || isPushToTalkFinalizing;
+  const canInterrupt = canInterruptVoiceTurn(conversationState);
+
+  const interruptAI = useCallback((): boolean => {
+    if (
+      !activeRef.current ||
+      (!canInterruptVoiceTurn(conversationStateRef.current) && !voiceTurnInFlightRef.current)
+    ) {
+      return false;
+    }
+
+    sessionTokenRef.current += 1;
+    abortActiveTurn();
+    stopCurrentAudio();
+    resetPendingTurn();
+    setAmplitude(0);
+    if (isListeningRef.current) {
+      resumeVADRef.current();
+    }
+    setStateSync("listening");
+    return true;
+  }, [abortActiveTurn, resetPendingTurn, setStateSync]);
+
+  const beginPushToTalk = useCallback(async () => {
+    if (
+      canInterruptVoiceTurn(conversationStateRef.current) ||
+      voiceTurnInFlightRef.current
+    ) {
+      sessionTokenRef.current += 1;
+      abortActiveTurn();
+      stopCurrentAudio();
+      resetPendingTurn();
+      setAmplitude(0);
+      setStateSync("listening");
+      await rawBeginPushToTalk({ resumeIfPaused: true });
+      return;
+    }
+
+    await rawBeginPushToTalk();
+  }, [abortActiveTurn, rawBeginPushToTalk, resetPendingTurn, setStateSync]);
+
+  const pushToTalkDisabled = isPushToTalkDisabled({
+    conversationState,
+    isListening,
+    isPushToTalkFinalizing,
+  });
 
   usePushToTalkHotkey({
     enabled: active && voiceInputMode === "push-to-talk",
@@ -429,6 +476,27 @@ export function useVoiceTurnController({
     onPressStart: () => void beginPushToTalk(),
     onPressEnd: () => void endPushToTalk(),
   });
+
+  // Escape shortcut to interrupt AI speech/generation and immediately reopen the mic.
+  useEffect(() => {
+    if (!active || !canInterrupt) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      interruptAI();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [active, canInterrupt, interruptAI]);
 
   // Resume capture only after the current turn has fully returned to listening.
   // Speech-end and TTS transitions pause capture synchronously in their handlers.
@@ -564,6 +632,8 @@ export function useVoiceTurnController({
     isPushToTalkActive,
     isPushToTalkFinalizing,
     pushToTalkDisabled,
+    canInterrupt,
+    interruptAI,
     beginPushToTalk,
     endPushToTalk,
     startVoice,

@@ -30,6 +30,21 @@ export function canFinalizeVoiceTurn(state: VoiceTurnReadiness): boolean {
   );
 }
 
+export function canInterruptVoiceTurn(state: VoiceConversationState): boolean {
+  return state === "speaking" || state === "thinking";
+}
+
+export function isPushToTalkDisabled(params: {
+  conversationState: VoiceConversationState;
+  isListening: boolean;
+  isPushToTalkFinalizing: boolean;
+}): boolean {
+  const { conversationState, isListening, isPushToTalkFinalizing } = params;
+  const canStartOrInterrupt =
+    conversationState === "listening" || canInterruptVoiceTurn(conversationState);
+  return !canStartOrInterrupt || !isListening || isPushToTalkFinalizing;
+}
+
 export function combineTranscriptParts(parts: string[]): string {
   return parts
     .map((part) => part.trim())

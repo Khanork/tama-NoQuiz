@@ -30,7 +30,7 @@ interface UseVADRecorderReturn {
   resume: () => void;
   isPushToTalkActive: boolean;
   isPushToTalkFinalizing: boolean;
-  beginPushToTalk: () => Promise<void>;
+  beginPushToTalk: (options?: { resumeIfPaused?: boolean }) => Promise<void>;
   endPushToTalk: () => Promise<void>;
 }
 
@@ -261,36 +261,49 @@ export function useVADRecorder(
     }
   }, [clearPushToTalkFinalizing, isListening, recordingMode, removeListeners]);
 
-  const queuePushToTalkCommand = useCallback((command: string) => {
-    const queued = pushToTalkCommandRef.current.then(() => invoke<void>(command));
-    pushToTalkCommandRef.current = queued.catch(() => {});
-    return queued;
-  }, []);
+  const queuePushToTalkCommand = useCallback(
+    (command: string, args?: Record<string, unknown>) => {
+      const queued = pushToTalkCommandRef.current.then(() =>
+        args ? invoke<void>(command, args) : invoke<void>(command)
+      );
+      pushToTalkCommandRef.current = queued.catch(() => {});
+      return queued;
+    },
+    []
+  );
 
-  const beginPushToTalk = useCallback(async () => {
-    if (
-      recordingMode !== "push-to-talk" ||
-      !isListening ||
-      isPushToTalkActiveRef.current ||
-      isPushToTalkFinalizing
-    ) {
-      return;
-    }
+  const beginPushToTalk = useCallback(
+    async (options?: { resumeIfPaused?: boolean }) => {
+      if (
+        recordingMode !== "push-to-talk" ||
+        !isListening ||
+        isPushToTalkActiveRef.current ||
+        isPushToTalkFinalizing
+      ) {
+        return;
+      }
 
-    isPushToTalkActiveRef.current = true;
-    setIsPushToTalkActive(true);
-    setError(null);
+      if (options?.resumeIfPaused) {
+        isPausedRef.current = false;
+      }
+      isPushToTalkActiveRef.current = true;
+      setIsPushToTalkActive(true);
+      setError(null);
 
-    try {
-      await queuePushToTalkCommand("begin_push_to_talk");
-    } catch (err) {
-      isPushToTalkActiveRef.current = false;
-      setIsPushToTalkActive(false);
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      onErrorRef.current?.(message);
-    }
-  }, [isListening, isPushToTalkFinalizing, queuePushToTalkCommand, recordingMode]);
+      try {
+        await queuePushToTalkCommand("begin_push_to_talk", {
+          resumeIfPaused: Boolean(options?.resumeIfPaused),
+        });
+      } catch (err) {
+        isPushToTalkActiveRef.current = false;
+        setIsPushToTalkActive(false);
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        onErrorRef.current?.(message);
+      }
+    },
+    [isListening, isPushToTalkFinalizing, queuePushToTalkCommand, recordingMode]
+  );
 
   const endPushToTalk = useCallback(async () => {
     if (recordingMode !== "push-to-talk" || !isPushToTalkActiveRef.current) {

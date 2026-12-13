@@ -49,7 +49,7 @@ import {
 } from "@/services/claude";
 import { getDueVocabulary, getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
 import type { Message, Scenario, ScenarioRunMode, SenseiViewContext, ShadowScript, UserProfile } from "@/types";
-import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw } from "lucide-react";
+import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw, Square } from "lucide-react";
 
 type InputMode = "voice" | "text";
 
@@ -435,6 +435,8 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     isPushToTalkActive,
     isPushToTalkFinalizing,
     pushToTalkDisabled,
+    canInterrupt,
+    interruptAI,
     beginPushToTalk,
     endPushToTalk,
     startVoice,
@@ -965,6 +967,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         )}
 
         <div className="flex flex-shrink-0 flex-wrap justify-center gap-3 px-4 py-3">
+          {canInterrupt && (
+            <Button variant="destructive" size="sm" onClick={() => interruptAI()}>
+              <Square className="size-3.5 mr-1.5 fill-current" />
+              {t("scenario.stopAI")}
+            </Button>
+          )}
           <SpeechRateControl />
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}

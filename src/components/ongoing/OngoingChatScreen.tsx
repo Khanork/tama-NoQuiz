@@ -36,7 +36,7 @@ import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode } from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
 import type { Message, OngoingChat, SenseiViewContext, UserProfile } from "@/types";
-import { ArrowUp, Loader2, ClipboardCheck, LogOut, Mic, Keyboard } from "lucide-react";
+import { ArrowUp, Loader2, ClipboardCheck, LogOut, Mic, Keyboard, Square } from "lucide-react";
 import { OngoingFeedbackDialog } from "@/components/ongoing/OngoingFeedbackDialog";
 
 type InputMode = "text" | "voice";
@@ -314,6 +314,8 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     isPushToTalkActive,
     isPushToTalkFinalizing,
     pushToTalkDisabled,
+    canInterrupt,
+    interruptAI,
     beginPushToTalk,
     endPushToTalk,
     startVoice,
@@ -481,6 +483,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
         )}
 
         <div className="flex flex-shrink-0 flex-wrap justify-center gap-3 px-4 py-3">
+          {canInterrupt && (
+            <Button variant="destructive" size="sm" onClick={() => interruptAI()}>
+              <Square className="size-3.5 mr-1.5 fill-current" />
+              {t("scenario.stopAI")}
+            </Button>
+          )}
           <SpeechRateControl />
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}

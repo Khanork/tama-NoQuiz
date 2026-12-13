@@ -3,7 +3,9 @@ import {
   POST_TTS_ECHO_GUARD_MS,
   VOICE_CONTINUATION_GRACE_MS,
   canFinalizeVoiceTurn,
+  canInterruptVoiceTurn,
   combineTranscriptParts,
+  isPushToTalkDisabled,
 } from "@/lib/voice-turn";
 
 describe("useVoiceTurnController helpers", () => {
@@ -33,5 +35,66 @@ describe("useVoiceTurnController helpers", () => {
     expect(canFinalizeVoiceTurn({ ...ready, speechActive: true })).toBe(false);
     expect(canFinalizeVoiceTurn({ ...ready, continuationElapsed: false })).toBe(false);
     expect(canFinalizeVoiceTurn({ ...ready, pendingTranscriptions: 1 })).toBe(false);
+  });
+
+  it("allows interrupting AI and using Push-to-Talk during speaking and thinking states", () => {
+    expect(canInterruptVoiceTurn("speaking")).toBe(true);
+    expect(canInterruptVoiceTurn("thinking")).toBe(true);
+    expect(canInterruptVoiceTurn("listening")).toBe(false);
+    expect(canInterruptVoiceTurn("transcribing")).toBe(false);
+    expect(canInterruptVoiceTurn("idle")).toBe(false);
+
+    // Push-to-talk enabled in listening, speaking, and thinking when mic is active
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "listening",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(false);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "speaking",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(false);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "thinking",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(false);
+
+    // Still disabled while idle, transcribing own speech, finalizing, or mic inactive
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "transcribing",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(true);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "idle",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(true);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "speaking",
+        isListening: false,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(true);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "speaking",
+        isListening: true,
+        isPushToTalkFinalizing: true,
+      })
+    ).toBe(true);
   });
 });

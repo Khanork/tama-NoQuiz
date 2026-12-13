@@ -357,6 +357,22 @@ mod tests {
     }
 
     #[test]
+    fn activate_push_to_talk_can_resume_paused_session_for_barge_in() {
+        use super::{activate_push_to_talk, AtomicBool, Ordering};
+
+        let paused = AtomicBool::new(true);
+        let ptt = AtomicBool::new(false);
+
+        assert!(activate_push_to_talk(&paused, &ptt, false).is_err());
+        assert!(paused.load(Ordering::SeqCst));
+        assert!(!ptt.load(Ordering::SeqCst));
+
+        assert!(activate_push_to_talk(&paused, &ptt, true).is_ok());
+        assert!(!paused.load(Ordering::SeqCst));
+        assert!(ptt.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn vad_candidate_paths_include_resource_build_and_dev_ancestors() {
         let primary = PathBuf::from("/app/target/debug/resources/silero_vad.onnx");
         let exe = PathBuf::from("/app/src-tauri/target/debug/tama-desktop");
@@ -1117,8 +1133,29 @@ pub async fn resume_voice_session(voice_state: State<'_, VoiceSessionState>) -> 
     Ok(())
 }
 
+fn activate_push_to_talk(
+    paused: &AtomicBool,
+    push_to_talk_active: &AtomicBool,
+    resume_if_paused: bool,
+) -> Result<(), String> {
+    if paused.load(Ordering::SeqCst) {
+        if resume_if_paused {
+            paused.store(false, Ordering::SeqCst);
+            log::info!("Voice session resumed via push-to-talk interrupt");
+        } else {
+            return Err("Voice session is paused".into());
+        }
+    }
+
+    push_to_talk_active.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn begin_push_to_talk(voice_state: State<'_, VoiceSessionState>) -> Result<(), String> {
+pub async fn begin_push_to_talk(
+    voice_state: State<'_, VoiceSessionState>,
+    resume_if_paused: Option<bool>,
+) -> Result<(), String> {
     let is_running = voice_state
         .handle
         .lock()
@@ -1128,14 +1165,11 @@ pub async fn begin_push_to_talk(voice_state: State<'_, VoiceSessionState>) -> Re
         return Err("Voice session is not running".into());
     }
 
-    if voice_state.paused.load(Ordering::SeqCst) {
-        return Err("Voice session is paused".into());
-    }
-
-    voice_state
-        .push_to_talk_active
-        .store(true, Ordering::SeqCst);
-    Ok(())
+    activate_push_to_talk(
+        &voice_state.paused,
+        &voice_state.push_to_talk_active,
+        resume_if_paused.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
