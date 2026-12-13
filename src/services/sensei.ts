@@ -478,9 +478,40 @@ function resolveQuizAnswerReference(value: unknown, options?: string[]): string 
   return trimmed;
 }
 
-function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
+const QUIZ_BLANK_REGEX =
+  /(?:_{2,}|＿{2,}|[（([［【]\s*[\u3000\s_＿・\-－…○◯□？?]*[）)\]］】]|[◯○□])/u;
+
+const QUIZ_EXPLICIT_QUESTION_REGEX =
+  /[？?]|どれですか|どちらですか|何ですか|なんですか|どう言いますか|どういいますか|正しい(?:文|表現|意味|読み方|答え)|選んでください|えらんでください/u;
+
+function stripQuizBlanks(prompt: string): string {
+  return prompt.replace(QUIZ_BLANK_REGEX, " ").trim();
+}
+
+function hasQuizBlank(prompt: string): boolean {
+  return QUIZ_BLANK_REGEX.test(prompt);
+}
+
+function isExplicitQuizQuestion(prompt: string): boolean {
+  return QUIZ_EXPLICIT_QUESTION_REGEX.test(prompt);
+}
+
+function normalizeQuizComparisonText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .trim()
+    .replace(/\s+/g, "")
+    .replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+    .toLowerCase();
+}
+
+function parseQuizQuestion(
+  value: unknown,
+  index: number
+): { question: QuizQuestion | null; errors: string[] } {
+  const label = `Question #${index + 1}`;
   if (!value || typeof value !== "object") {
-    return null;
+    return { question: null, errors: [`${label} must be an object`] };
   }
 
   const question = value as Record<string, unknown>;
@@ -516,7 +547,9 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
             ? "multiple_choice"
             : "fill_blank";
 
-  const id = typeof question.id === "string" ? question.id.trim() : `q${index + 1}`;
+  const id = typeof question.id === "string" && question.id.trim()
+    ? question.id.trim()
+    : `q${index + 1}`;
   const prompt =
     typeof question.prompt === "string"
       ? question.prompt.trim()
@@ -560,7 +593,7 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
       ? question.explanation.trim()
       : typeof question.reasoning === "string"
         ? question.reasoning.trim()
-        : "Review the correction and compare it with the target phrasing.";
+        : "";
   const explanationReading =
     typeof question.explanationReading === "string"
       ? question.explanationReading.trim()
@@ -568,8 +601,16 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
         ? question.explanation_reading.trim()
         : "";
 
-  if (!prompt || !correctAnswer) {
-    return null;
+  const errors: string[] = [];
+
+  if (!prompt) {
+    errors.push(`${label} is missing prompt`);
+  }
+  if (!correctAnswer) {
+    errors.push(`${label} is missing correctAnswer`);
+  }
+  if (!explanation) {
+    errors.push(`${label} is missing explanation`);
   }
 
   const normalizedOptions =
@@ -581,27 +622,77 @@ function parseQuizQuestion(value: unknown, index: number): QuizQuestion | null {
 
   if (type === "multiple_choice" || type === "dropdown") {
     if (!normalizedOptions || normalizedOptions.length < 2) {
-      return null;
-    }
-    if (!normalizedOptions.includes(correctAnswer)) {
-      return null;
+      errors.push(`${label} must have at least 2 distinct options`);
+    } else {
+      if (options && normalizedOptions.length !== options.length) {
+        errors.push(`${label} contains duplicate options`);
+      }
+      if (correctAnswer && !normalizedOptions.includes(correctAnswer)) {
+        errors.push(`${label} correctAnswer "${correctAnswer}" is not in options`);
+      }
     }
   }
 
+  if (prompt) {
+    const promptHasBlank = hasQuizBlank(prompt);
+    if (type === "fill_blank" || type === "dropdown") {
+      if (!promptHasBlank) {
+        errors.push(`${label} prompt must include a clear blank placeholder (e.g. （\u3000） or ___)`);
+      }
+    } else if (!promptHasBlank && !isExplicitQuizQuestion(prompt)) {
+      errors.push(
+        `${label} prompt has no blank (e.g. （\u3000） or ___) and does not ask an explicit question`
+      );
+    }
+
+    if (correctAnswer) {
+      const promptWithoutBlanks = normalizeQuizComparisonText(stripQuizBlanks(prompt));
+      const normalizedAnswer = normalizeQuizComparisonText(correctAnswer);
+      const normalizedAnswerReading = normalizeQuizComparisonText(correctAnswerReading);
+
+      if (
+        normalizedAnswer.length >= 2 &&
+        promptWithoutBlanks.includes(normalizedAnswer)
+      ) {
+        errors.push(`${label} leaks correctAnswer "${correctAnswer}" verbatim inside prompt`);
+      } else if (
+        normalizedAnswer.length === 1 &&
+        !promptHasBlank &&
+        promptWithoutBlanks.includes(normalizedAnswer)
+      ) {
+        errors.push(`${label} leaks correctAnswer "${correctAnswer}" verbatim inside prompt`);
+      } else if (
+        normalizedAnswerReading.length >= 3 &&
+        promptWithoutBlanks.includes(normalizedAnswerReading)
+      ) {
+        errors.push(
+          `${label} leaks correctAnswer reading "${correctAnswerReading}" inside prompt`
+        );
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return { question: null, errors };
+  }
+
   return {
-    id,
-    prompt,
-    promptReading: promptReading || undefined,
-    type,
-    options: normalizedOptions,
-    optionReadings:
-      optionReadings && normalizedOptions && optionReadings.length === normalizedOptions.length
-        ? optionReadings
-        : undefined,
-    correctAnswer,
-    correctAnswerReading: correctAnswerReading || undefined,
-    explanation,
-    explanationReading: explanationReading || undefined,
+    question: {
+      id,
+      prompt,
+      promptReading: promptReading || undefined,
+      type,
+      options: normalizedOptions,
+      optionReadings:
+        optionReadings && normalizedOptions && optionReadings.length === normalizedOptions.length
+          ? optionReadings
+          : undefined,
+      correctAnswer,
+      correctAnswerReading: correctAnswerReading || undefined,
+      explanation,
+      explanationReading: explanationReading || undefined,
+    },
+    errors: [],
   };
 }
 
@@ -645,7 +736,7 @@ export function validateGeneratedSenseiQuiz(raw: string): {
       ? quizRecord.instructions.trim()
       : typeof quizRecord.description === "string"
         ? quizRecord.description.trim()
-        : "Choose the best answer for each question.";
+        : "";
   const instructionsReading =
     typeof quizRecord.instructionsReading === "string"
       ? quizRecord.instructionsReading.trim()
@@ -668,18 +759,25 @@ export function validateGeneratedSenseiQuiz(raw: string): {
           ? quizRecord.quiz_questions
           : null;
 
+  const errors: string[] = [];
+  if (!title) {
+    errors.push("Missing quiz.title");
+  }
+  if (!instructions) {
+    errors.push("Missing quiz.instructions");
+  }
   if (!rawQuestions || rawQuestions.length === 0) {
-    return { parsed: null, errors: ["Missing quiz.questions array"] };
+    errors.push("Missing quiz.questions array");
+    return { parsed: null, errors };
   }
 
-  const errors: string[] = [];
   const questions: QuizQuestion[] = [];
   rawQuestions.forEach((question, index) => {
-    const validQuestion = parseQuizQuestion(question, index);
-    if (validQuestion) {
-      questions.push(validQuestion);
+    const result = parseQuizQuestion(question, index);
+    if (result.question) {
+      questions.push(result.question);
     } else {
-      errors.push(`Question #${index + 1} is invalid or its correctAnswer is not in options`);
+      errors.push(...result.errors);
     }
   });
 
@@ -688,13 +786,16 @@ export function validateGeneratedSenseiQuiz(raw: string): {
     errors.push(
       `Only ${cappedQuestions.length} valid question(s); need at least ${MIN_SENSEI_QUIZ_QUESTIONS}`
     );
+  }
+
+  if (errors.length > 0) {
     return { parsed: null, errors };
   }
 
   return {
     parsed: {
       introMessage,
-      title: title || "Practice Drill",
+      title,
       titleReading: titleReading || undefined,
       instructions,
       instructionsReading: instructionsReading || undefined,
@@ -749,13 +850,17 @@ Rules:
 - Create ${MIN_SENSEI_QUIZ_QUESTIONS} to ${MAX_SENSEI_QUIZ_QUESTIONS} questions.
 - Focus tightly on the student's request and recent struggles.
 - Prefer multiple_choice when possible because it is the easiest format to render and complete.
+- Every grammar or vocabulary sentence question (multiple_choice, dropdown, fill_blank) MUST include a clear blank placeholder "（\u3000）" where the missing word, particle, or conjugation belongs.
+- NEVER write a completed declarative sentence without a blank, and NEVER put the correctAnswer verbatim inside the prompt.
+- GOOD example: {"id":"q1","type":"multiple_choice","prompt":"きのう、えいがを（\u3000）。","promptReading":"きのう、えいがを（\u3000）。","options":["見ます","見ました","見ています"],"optionReadings":["みます","みました","みています"],"correctAnswer":"見ました","correctAnswerReading":"みました","explanation":"「きのう」があるので過去形「見ました」を使います。","explanationReading":"「きのう」があるのでかこけい「みました」をつかいます。"}
+- BAD examples (NEVER do these): "きのう、えいがをみました。" (no blank, already completed) or "コーヒーをのみたいです、けど、おみずがありません。" with correctAnswer "けど" (no blank and leaks the answer in the prompt).
+- Every question MUST have non-empty prompt, correctAnswer, and explanation; multiple_choice and dropdown MUST have 3-4 distinct options where correctAnswer matches one option verbatim.
 - Use Japanese only for the quiz content itself.
 - Write the title, instructions, prompts, options, correct answers, explanations, and reply in natural Japanese only.
 - Do not include English, Spanish, romaji, translations, glosses, or parenthetical explanations anywhere in the quiz content.
 - Only include "options" for multiple_choice and dropdown questions.
 - Include the titleReading, instructionsReading, promptReading, optionReadings, correctAnswerReading, and explanationReading fields whenever the paired text contains Japanese.
-- Every reading field must be written only in hiragana.
-- For mixed English/Japanese strings, each reading should cover only the Japanese wording in the same order it appears.
+- Every reading field must be written in hiragana for Japanese words, keeping non-Japanese tokens (like "N5", Latin letters, numbers, punctuation) untouched instead of spelling them out phonetically.
 - Do not include romaji unless the student explicitly requested it.
 - Keep the quiz practical and teach toward one clear pattern or mistake.
 - Keep the chat "reply" short, natural, and inviting.
@@ -774,11 +879,12 @@ ${formatViewContext(context.view)}`;
 function buildSenseiQuizRepairPrompt(context: SenseiRequestContext, thread: SenseiThread, accountSummary: string): string {
   return `${buildSenseiQuizPrompt(context, thread, accountSummary)}
 
-If the provided draft uses a close-but-invalid shape, repair it into the exact schema instead of changing the lesson.
-- Preserve the original learning goal and questions whenever possible.
-- Convert answer letters or indexes into the exact option string for correctAnswer.
+Repair the invalid quiz draft based on VALIDATION ERRORS:
+- Replace any completed declarative sentence lacking a blank with a proper blank "（\u3000）" at the tested word/particle/conjugation.
+- Remove any occurrence of correctAnswer (or its reading) from inside prompt.
+- Fill in every missing required field (title, instructions, prompt, options, correctAnswer, explanation).
+- Convert answer letters or indexes into the exact option string for correctAnswer and ensure all options are distinct.
 - If options are objects, flatten them into plain strings.
-- If the title is missing, create a short one.
 - Return ONLY valid JSON.`;
 }
 
@@ -829,11 +935,14 @@ export async function generateSenseiQuiz(
     validation = validateGeneratedSenseiQuiz(repairedRawResponse);
 
     if (!validation.parsed) {
+      const reasonSummary = validation.errors.slice(0, 3).join("; ");
       console.warn(
         "Sensei quiz repair failed after retry:",
         validation.errors.join("; ")
       );
-      throw new Error("Failed to generate a valid quiz.");
+      throw new Error(
+        `Could not generate a valid quiz after retrying (${reasonSummary || "invalid quiz structure"}). Please try again or configure a stronger Quiz model in Settings.`
+      );
     }
   }
 
