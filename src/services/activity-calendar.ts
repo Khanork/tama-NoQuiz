@@ -1,5 +1,5 @@
 import { format } from "date-fns";
-import { getFlashcardReviewSessions, getOngoingChats, getQuizzes, getSessions } from "@/services/storage";
+import { getFlashcardReviewSessions, getOngoingChats, getSessions } from "@/services/storage";
 
 function addActivityCount(counts: Map<string, number>, rawDate: string | undefined): void {
   if (!rawDate) {
@@ -16,10 +16,9 @@ function addActivityCount(counts: Map<string, number>, rawDate: string | undefin
 }
 
 export async function getStudyActivityCountsByDate(): Promise<Map<string, number>> {
-  const [sessions, flashcardReviews, quizzes, ongoingChats] = await Promise.all([
+  const [sessions, flashcardReviews, ongoingChats] = await Promise.all([
     getSessions(),
     getFlashcardReviewSessions(),
-    getQuizzes(),
     getOngoingChats(),
   ]);
 
@@ -31,10 +30,6 @@ export async function getStudyActivityCountsByDate(): Promise<Map<string, number
 
   for (const review of flashcardReviews) {
     addActivityCount(counts, review.date);
-  }
-
-  for (const quiz of quizzes) {
-    addActivityCount(counts, quiz.latestAttempt?.completedAt);
   }
 
   for (const chat of ongoingChats) {

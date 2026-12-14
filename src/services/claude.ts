@@ -196,7 +196,7 @@ export function shouldUseToolCalling(provider: LLMProvider = getLLMProvider()): 
 }
 
 const VALID_LLM_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openrouter", "local"]);
-const VALID_LLM_TASKS: readonly LLMTask[] = ["chat", "feedback", "quiz", "sensei"];
+const VALID_LLM_TASKS: readonly LLMTask[] = ["chat", "feedback", "sensei"];
 
 export function isProviderConfigured(provider: LLMProvider): boolean {
   if (provider === "openrouter") return Boolean(getOpenRouterApiKey()?.trim());
@@ -2317,7 +2317,7 @@ Assistant role: ${scenario.character_role}
 Objectives: ${scenario.objectives.join(", ")}${customBlock}${personalContextBlock}`;
 
   const responseText = await callTaskSingleTurn(
-    "quiz",
+    "feedback",
     systemPrompt,
     [{ id: "shadow-script-request", role: "user", content: userMessage, timestamp: "" }],
     {

@@ -31,11 +31,10 @@ describe("task-based hybrid model routing", () => {
 
     expect(resolveTaskTarget("chat")).toEqual({ provider: "local", model: "gemma4:e2b" });
     expect(resolveTaskTarget("feedback")).toEqual({ provider: "local", model: "gemma4:e2b" });
-    expect(resolveTaskTarget("quiz")).toEqual({ provider: "local", model: "gemma4:e2b" });
     expect(resolveTaskTarget("sensei")).toEqual({ provider: "local", model: "gemma4:e2b" });
   });
 
-  it("routes chat to local and feedback/quiz to cloud providers with optional per-task model overrides", () => {
+  it("routes chat to local and feedback/sensei to cloud providers with optional per-task model overrides", () => {
     installMockBrowserStorage();
     setLLMProvider("local");
     setLocalBaseUrl("http://127.0.0.1:11434/v1");
@@ -48,14 +47,14 @@ describe("task-based hybrid model routing", () => {
       provider: "openrouter",
       model: "anthropic/claude-haiku-4.5",
     });
-    setTaskModelOverride("quiz", { provider: "anthropic" });
+    setTaskModelOverride("sensei", { provider: "anthropic" });
 
     expect(resolveTaskTarget("chat")).toEqual({ provider: "local", model: "gemma4:e2b" });
     expect(resolveTaskTarget("feedback")).toEqual({
       provider: "openrouter",
       model: "anthropic/claude-haiku-4.5",
     });
-    expect(resolveTaskTarget("quiz")).toEqual({
+    expect(resolveTaskTarget("sensei")).toEqual({
       provider: "anthropic",
       model: DEFAULT_ANTHROPIC_MODEL,
     });
@@ -64,7 +63,7 @@ describe("task-based hybrid model routing", () => {
     expect(isProviderConfigured("anthropic")).toBe(true);
 
     setTaskModelOverride("feedback", null);
-    expect(getTaskModelRouting()).toEqual({ quiz: { provider: "anthropic" } });
+    expect(getTaskModelRouting()).toEqual({ sensei: { provider: "anthropic" } });
 
     clearTaskModelRouting();
     expect(getTaskModelRouting()).toEqual({});
@@ -144,9 +143,20 @@ describe("task-based hybrid model routing", () => {
     expect(anthropicBody.temperature).toBe(0);
   });
 
-  it("ignores corrupt task routing JSON in localStorage safely", () => {
+  it("ignores corrupt task routing JSON and drops legacy quiz overrides from localStorage safely", () => {
     installMockBrowserStorage();
     localStorage.setItem("tama_task_model_routing", "{broken-json");
     expect(getTaskModelRouting()).toEqual({});
+
+    localStorage.setItem(
+      "tama_task_model_routing",
+      JSON.stringify({
+        feedback: { provider: "anthropic" },
+        quiz: { provider: "openrouter", model: "anthropic/claude-sonnet-4.5" },
+      })
+    );
+    expect(getTaskModelRouting()).toEqual({
+      feedback: { provider: "anthropic" },
+    });
   });
 });

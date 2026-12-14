@@ -22,7 +22,7 @@ Tama is built for practical Japanese practice. You can use it to:
 - speak out loud instead of only reading or typing
 - get a simple daily plan when you are not sure what to study next
 - save useful vocabulary from your sessions and review it later
-- ask for explanations, drills, and quizzes without leaving the app
+- ask for explanations and custom practice scenarios without leaving the app
 - keep long-term practice going with ongoing persona chats
 
 ### What You Can Do In The App
@@ -105,27 +105,13 @@ You can:
 
 This is helpful if you want your speaking practice and your vocab review to stay connected.
 
-#### 7. Take Saved Quizzes
-
-Tama can save quizzes that were created through Sensei.
-
-Quizzes support:
-
-- multiple choice
-- fill-in-the-blank
-- dropdown-style answers
-- saved scores for later review
-- hiragana readings for Japanese text when needed
-
-#### 8. Use Sensei As Your In-App Study Helper
+#### 7. Use Sensei As Your In-App Study Helper
 
 Sensei is the built-in assistant you can open from anywhere in the app.
 
 You can ask it to:
 
 - explain a grammar point
-- make a short drill for today
-- create a quiz
 - help you understand your current screen
 - create a custom scenario
 - create a new persona chat
@@ -134,7 +120,7 @@ You can ask it to:
 
 Sensei also uses your app context, so it can respond based on what you are currently studying instead of acting like a generic chatbot.
 
-#### 9. Follow A Daily Plan
+#### 8. Follow A Daily Plan
 
 The home screen can generate a short study plan for the day using things like:
 
@@ -145,7 +131,7 @@ The home screen can generate a short study plan for the day using things like:
 
 This is especially useful on days when you want to study but do not want to decide what to do first.
 
-#### 10. Track Your Progress
+#### 9. Track Your Progress
 
 Tama keeps your study history and progress in the app.
 
@@ -154,7 +140,6 @@ You can review:
 - completed scenario sessions
 - persona chat activity
 - flashcard review sessions
-- quiz attempts
 - monthly activity
 - new flashcards added over time
 
@@ -166,7 +151,7 @@ One simple way to use Tama:
 2. Do one scenario or one shadowing session.
 3. Read the feedback and save useful vocabulary.
 4. Review your due flashcards.
-5. Ask Sensei for a short drill or quiz on anything that still feels weak.
+5. Ask Sensei for grammar explanations or a custom scenario on anything that still feels weak.
 
 ### Language And Voice Support
 
@@ -361,7 +346,6 @@ Tama stores your study data locally on your device.
 That includes things like:
 
 - sessions
-- quizzes
 - flashcards
 - persona chats
 - custom scenarios
@@ -387,8 +371,7 @@ As of July 2026, the app includes:
 - shadow speaking practice with line-by-line scoring
 - custom scenarios you can create yourself or generate with AI help
 - persistent persona chats with saved history
-- Sensei chat with quiz creation and in-app actions
-- saved quizzes with answer review and hiragana readings
+- Sensei chat with context awareness and in-app actions
 - vocabulary feedback after scenario sessions
 - spaced repetition flashcards with Anki export
 - daily study plans on the home screen

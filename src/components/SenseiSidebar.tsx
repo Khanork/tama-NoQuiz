@@ -34,7 +34,6 @@ interface SenseiSidebarProps {
   mode?: "sidebar" | "full";
   onExpand?: () => void;
   onMinimize?: () => void;
-  onOpenQuiz?: (quizId: string) => void;
   pendingPromptRequest?: {
     id: string;
     prompt: string;
@@ -47,17 +46,13 @@ const frostedButtonClass =
 
 function SenseiMessageBubble({
   message,
-  onOpenQuiz,
 }: {
   message: Message;
-  onOpenQuiz?: (quizId: string) => void;
 }) {
   const { t } = useI18n();
   const [isCopied, setIsCopied] = useState(false);
   const hasContent = message.content.trim().length > 0;
   const isAssistant = message.role === "assistant";
-  const hasQuizAction = isAssistant && message.action?.type === "open_quiz";
-  const quizAction = hasQuizAction ? message.action : null;
 
   const handleCopy = async () => {
     if (!hasContent) {
@@ -93,8 +88,7 @@ function SenseiMessageBubble({
           message.role === "user"
             ? "bg-primary text-primary-foreground"
             : "bg-card text-card-foreground",
-          isAssistant && hasContent && "pr-11",
-          hasQuizAction && "space-y-3"
+          isAssistant && hasContent && "pr-11"
         )}
       >
         {isAssistant && hasContent ? (
@@ -114,17 +108,6 @@ function SenseiMessageBubble({
           </button>
         ) : null}
         {hasContent ? <SimpleMarkdown content={message.content} /> : null}
-        {quizAction ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenQuiz?.(quizAction.quizId)}
-            className="rounded-full"
-          >
-            {quizAction.label}
-          </Button>
-        ) : null}
       </div>
     </div>
   );
@@ -144,7 +127,6 @@ function SenseiConversation({
   onDeleteThread,
   onSelectThread,
   onSend,
-  onOpenQuiz,
 }: {
   thread: SenseiThread | null;
   threads: SenseiThread[];
@@ -159,7 +141,6 @@ function SenseiConversation({
   onDeleteThread: (threadId: string) => Promise<void>;
   onSelectThread: (threadId: string) => Promise<void>;
   onSend: (text: string) => Promise<void>;
-  onOpenQuiz?: (quizId: string) => void;
 }) {
   const { t } = useI18n();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -278,7 +259,6 @@ function SenseiConversation({
               <SenseiMessageBubble
                 key={message.id}
                 message={message}
-                onOpenQuiz={onOpenQuiz}
               />
             ))
           ) : (
@@ -363,7 +343,6 @@ export function SenseiSidebar({
   mode = "sidebar",
   onExpand,
   onMinimize,
-  onOpenQuiz,
   pendingPromptRequest,
   onPendingPromptHandled,
 }: SenseiSidebarProps) {
@@ -496,7 +475,6 @@ export function SenseiSidebar({
             onDeleteThread={handleDeleteThread}
             onSelectThread={handleSelectThread}
             onSend={handleSend}
-            onOpenQuiz={onOpenQuiz}
           />
         </div>
       </div>
@@ -526,7 +504,6 @@ export function SenseiSidebar({
             onDeleteThread={handleDeleteThread}
             onSelectThread={handleSelectThread}
             onSend={handleSend}
-            onOpenQuiz={onOpenQuiz}
           />
           </div>
         </SheetContent>
@@ -552,7 +529,6 @@ export function SenseiSidebar({
         onDeleteThread={handleDeleteThread}
         onSelectThread={handleSelectThread}
         onSend={handleSend}
-        onOpenQuiz={onOpenQuiz}
       />
     </aside>
   );

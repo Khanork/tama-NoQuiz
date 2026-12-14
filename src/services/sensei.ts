@@ -138,23 +138,18 @@ function formatViewContext(view: SenseiViewContext): string {
   return JSON.stringify(view, null, 2);
 }
 
-function formatSenseiMessageForModel(message: Message): Message {
-  if (message.role === "assistant" && message.action?.type === "open_quiz") {
-    const quizLinkSummary = `[Assistant linked quiz: ${message.action.title ?? message.action.label}]`;
+export function formatSenseiMessageForModel(message: Message): Message {
+  const { action: _legacyAction, ...plainMessage } = message;
+  void _legacyAction;
+
+  if (plainMessage.role === "user") {
     return {
-      ...message,
-      content: message.content ? `${message.content}\n\n${quizLinkSummary}` : quizLinkSummary,
+      ...plainMessage,
+      content: `[User message timestamp: ${plainMessage.timestamp}]\n${plainMessage.content}`,
     };
   }
 
-  if (message.role === "user") {
-    return {
-      ...message,
-      content: `[User message timestamp: ${message.timestamp}]\n${message.content}`,
-    };
-  }
-
-  return message;
+  return plainMessage;
 }
 
 function getCurrentDateTimeBlock(locale: AppLocale): string {

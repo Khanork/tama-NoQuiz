@@ -13,7 +13,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { Settings, GalleryVerticalEnd, Home, Drama, History, UserRound, ChartColumn, SquareCheck } from "lucide-react";
+import { Settings, GalleryVerticalEnd, Home, Drama, History, UserRound, ChartColumn } from "lucide-react";
 import { useI18n } from "@/i18n";
 
 interface AppSidebarProps {
@@ -71,12 +71,6 @@ export function AppSidebar({ currentScreen, onNavigate, senseiOpen, onToggleSens
       icon: GalleryVerticalEnd,
       id: "flashcards",
       isActive: currentScreen === "flashcards",
-    },
-    {
-      title: t("common.quizzes"),
-      icon: SquareCheck,
-      id: "quizzes",
-      isActive: currentScreen === "quizzes" || currentScreen === "quiz",
     },
     {
       title: t("common.history"),

@@ -25,10 +25,9 @@ interface TaskModelRoutingSectionProps {
 const SELECT_CLASSNAME =
   "border-input bg-background text-foreground ring-offset-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full appearance-none rounded-md border px-3 pr-9 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:ring-[3px]";
 
-const TASK_ROWS: Array<{ task: LLMTask; labelKey: "settings.taskRoutingChat" | "settings.taskRoutingFeedback" | "settings.taskRoutingQuiz" | "settings.taskRoutingSensei" }> = [
+const TASK_ROWS: Array<{ task: LLMTask; labelKey: "settings.taskRoutingChat" | "settings.taskRoutingFeedback" | "settings.taskRoutingSensei" }> = [
   { task: "chat", labelKey: "settings.taskRoutingChat" },
   { task: "feedback", labelKey: "settings.taskRoutingFeedback" },
-  { task: "quiz", labelKey: "settings.taskRoutingQuiz" },
   { task: "sensei", labelKey: "settings.taskRoutingSensei" },
 ];
 
@@ -121,11 +120,9 @@ export function TaskModelRoutingSection({
     mainProvider !== "anthropic" && routedProviders.has("anthropic") && !hasAnthropicKey;
 
   const feedbackProvider = routing.feedback?.provider ?? mainProvider;
-  const quizProvider = routing.quiz?.provider ?? mainProvider;
-  const feedbackOrQuizUsesLocal = feedbackProvider === "local" || quizProvider === "local";
+  const feedbackUsesLocal = feedbackProvider === "local";
   const effectiveLocalEvalModel =
     (feedbackProvider === "local" ? routing.feedback?.model : undefined) ||
-    (quizProvider === "local" ? routing.quiz?.model : undefined) ||
     defaultLocalModel;
 
   return (
@@ -201,7 +198,7 @@ export function TaskModelRoutingSection({
         })}
       </div>
 
-      {feedbackOrQuizUsesLocal && (
+      {feedbackUsesLocal && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
           <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-200">
             {t("settings.taskRoutingLocalSmallModelNotice", {

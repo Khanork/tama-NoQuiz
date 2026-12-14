@@ -32,7 +32,6 @@ import {
   getCustomScenarios,
   getFlashcardReviewSessions,
   getOngoingChats,
-  getQuizzes,
   getSenseiThreads,
   getSessions,
   getShadowScripts,
@@ -74,7 +73,6 @@ import type {
   FlashcardReviewSession,
   Message,
   OngoingChat,
-  Quiz,
   Scenario,
   SenseiThread,
   Session,
@@ -120,46 +118,8 @@ function isMessage(value: unknown): value is Message {
     (value.role === "user" || value.role === "assistant") &&
     isString(value.content) &&
     isString(value.timestamp) &&
-    (value.action === undefined ||
-      (isRecord(value.action) &&
-        value.action.type === "open_quiz" &&
-        isString(value.action.quizId) &&
-        isString(value.action.label) &&
-        (value.action.title === undefined || isString(value.action.title))))
-  );
-}
-
-function isQuiz(value: unknown): value is Quiz {
-  if (!isRecord(value)) return false;
-  return (
-    isString(value.id) &&
-    isString(value.title) &&
-    (value.titleReading === undefined || isString(value.titleReading)) &&
-    isString(value.instructions) &&
-    (value.instructionsReading === undefined || isString(value.instructionsReading)) &&
-    isString(value.createdAt) &&
-    isString(value.updatedAt) &&
-    value.source === "sensei" &&
-    isString(value.sourcePrompt) &&
-    (value.introMessage === undefined || isString(value.introMessage)) &&
-    Array.isArray(value.questions) &&
-    value.questions.every((question) => {
-      if (!isRecord(question)) return false;
-      return (
-        isString(question.id) &&
-        isString(question.prompt) &&
-        (question.promptReading === undefined || isString(question.promptReading)) &&
-        (question.type === "multiple_choice" ||
-          question.type === "fill_blank" ||
-          question.type === "dropdown") &&
-        (question.options === undefined || isStringArray(question.options)) &&
-        (question.optionReadings === undefined || isStringArray(question.optionReadings)) &&
-        isString(question.correctAnswer) &&
-        (question.correctAnswerReading === undefined || isString(question.correctAnswerReading)) &&
-        isString(question.explanation) &&
-        (question.explanationReading === undefined || isString(question.explanationReading))
-      );
-    })
+    // Accept legacy message actions (e.g. old Sensei open_quiz links) without error.
+    (value.action === undefined || isRecord(value.action))
   );
 }
 
@@ -337,6 +297,8 @@ function isSenseiThread(value: unknown): value is SenseiThread {
 
 function isTaskModelRouting(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  // Keep "quiz" accepted here solely so legacy backup files restore cleanly;
+  // setTaskModelRouting() strips unsupported task keys when applying preferences.
   const allowedTasks = new Set(["chat", "feedback", "quiz", "sensei"]);
   const allowedProviders = new Set(["anthropic", "openrouter", "local"]);
   for (const [task, entry] of Object.entries(value)) {
@@ -416,7 +378,8 @@ export function validateAccountBundle(value: unknown): AccountBundleV1 {
     !value.ongoingChats.every(isOngoingChat) ||
     !Array.isArray(value.customScenarios) ||
     !value.customScenarios.every(isScenario) ||
-    (value.quizzes !== undefined && (!Array.isArray(value.quizzes) || !value.quizzes.every(isQuiz))) ||
+    // Legacy backups may contain a quizzes array; tolerate and ignore it on restore.
+    (value.quizzes !== undefined && !Array.isArray(value.quizzes)) ||
     !isAccountPreferences(value.preferences) ||
     (value.sensei !== undefined && !isSenseiThread(value.sensei)) ||
     (value.senseiThreads !== undefined &&
@@ -435,7 +398,32 @@ export function validateAccountBundle(value: unknown): AccountBundleV1 {
     throw new Error("Backup file is missing required Tama account fields.");
   }
 
-  return value as unknown as AccountBundleV1;
+  const validated = value as unknown as AccountBundleV1;
+  const { quizzes: _legacyQuizzes, ...withoutLegacyQuizzes } = validated;
+  void _legacyQuizzes;
+
+  const rawRouting = withoutLegacyQuizzes.preferences.taskModelRouting as
+    | Record<string, unknown>
+    | undefined;
+  let cleanedPreferences = withoutLegacyQuizzes.preferences;
+  if (rawRouting && "quiz" in rawRouting) {
+    const { quiz: _legacyQuizRouting, ...activeRouting } = rawRouting;
+    void _legacyQuizRouting;
+    const { taskModelRouting: _oldRouting, ...restPrefs } = withoutLegacyQuizzes.preferences;
+    void _oldRouting;
+    cleanedPreferences =
+      Object.keys(activeRouting).length > 0
+        ? {
+            ...restPrefs,
+            taskModelRouting: activeRouting as AccountPreferences["taskModelRouting"],
+          }
+        : restPrefs;
+  }
+
+  return {
+    ...withoutLegacyQuizzes,
+    preferences: cleanedPreferences,
+  };
 }
 
 export function getAccountPreferences(): AccountPreferences {
@@ -527,7 +515,6 @@ export async function buildAccountBundle(): Promise<AccountBundleV1> {
     vocabulary,
     ongoingChats,
     customScenarios,
-    quizzes,
     senseiThreads,
     flashcardReviewSessions,
     studyPlans,
@@ -538,7 +525,6 @@ export async function buildAccountBundle(): Promise<AccountBundleV1> {
     getVocabulary(),
     getOngoingChats(),
     getCustomScenarios(),
-    getQuizzes(),
     getSenseiThreads(),
     getFlashcardReviewSessions(),
     getStudyPlans(),
@@ -561,7 +547,6 @@ export async function buildAccountBundle(): Promise<AccountBundleV1> {
     vocabulary,
     ongoingChats,
     customScenarios,
-    ...(quizzes.length > 0 ? { quizzes } : {}),
     preferences: getAccountPreferences(),
     ...(senseiThreads.length > 0 ? { senseiThreads } : {}),
     activeSenseiThreadId: getActiveSenseiThreadId(),

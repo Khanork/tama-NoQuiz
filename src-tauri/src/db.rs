@@ -496,26 +496,9 @@ pub async fn replace_account_bundle_in_pool(
         }
     }
 
-    if let Some(quizzes) = &bundle.quizzes {
-        for quiz in quizzes {
-            let id = require_json_string_field(quiz, "id", "quiz")?;
-            let created_at = require_json_string_field(quiz, "createdAt", "quiz")?;
-            let updated_at = require_json_string_field(quiz, "updatedAt", "quiz")?;
-            let quiz_json = to_json_string(quiz, "quiz")?;
-
-            sqlx::query(
-                r#"INSERT INTO quizzes (id, created_at, updated_at, quiz_json)
-                   VALUES (?1, ?2, ?3, ?4)"#,
-            )
-            .bind(id)
-            .bind(created_at)
-            .bind(updated_at)
-            .bind(quiz_json)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| format!("Failed to insert quiz `{id}`: {e}"))?;
-        }
-    }
+    // Legacy backup field `bundle.quizzes` is intentionally accepted and ignored
+    // so older backup files restore cleanly without re-populating the retired table.
+    let _legacy_quizzes = &bundle.quizzes;
 
     for chat in &bundle.ongoing_chats {
         let messages_json = to_json_string(&chat.messages, "ongoing_chat.messages")?;
@@ -1224,6 +1207,68 @@ mod tests {
                     "2026-02-01T10:00:00Z".to_string(),
                 ]
             );
+
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn legacy_quiz_rows_are_tolerated_ignored_on_restore_and_cleared_by_clear_all_data() {
+        run_async(async {
+            let tmp = TempDb::new("legacy_quiz_compat");
+            let pool = setup_test_pool(&tmp.path).await;
+
+            // (1) Simulate an existing user DB that still has rows in the retired `quizzes` table
+            sqlx::query(
+                r#"INSERT INTO quizzes (id, created_at, updated_at, quiz_json)
+                   VALUES ('legacy-q1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '{"id":"legacy-q1","title":"Old N5"}')"#,
+            )
+            .execute(&pool)
+            .await
+            .expect("seed legacy quiz row");
+
+            let before_clear: i64 = sqlx::query("SELECT COUNT(*) FROM quizzes")
+                .fetch_one(&pool)
+                .await
+                .expect("count before clear")
+                .get(0);
+            assert_eq!(before_clear, 1);
+
+            // (5) Clear All Data still wipes legacy rows from `quizzes` without dropping the table
+            clear_all_data_in_pool(&pool)
+                .await
+                .expect("clear all data should succeed");
+            let after_clear: i64 = sqlx::query("SELECT COUNT(*) FROM quizzes")
+                .fetch_one(&pool)
+                .await
+                .expect("count after clear")
+                .get(0);
+            assert_eq!(after_clear, 0);
+
+            // (3) Restoring a legacy backup JSON containing `quizzes` succeeds and ignores them
+            let mut bundle_val = sample_bundle_json();
+            bundle_val["quizzes"] = serde_json::json!([
+                {
+                    "id": "legacy-q2",
+                    "title": "N5 Old Quiz",
+                    "createdAt": "2026-01-02T00:00:00Z",
+                    "updatedAt": "2026-01-02T00:00:00Z",
+                    "questions": []
+                }
+            ]);
+            let legacy_bundle: AccountBundlePayload =
+                serde_json::from_value(bundle_val).expect("deserialize legacy bundle with quizzes");
+
+            replace_account_bundle_in_pool(&pool, &legacy_bundle)
+                .await
+                .expect("restore legacy bundle with quizzes should succeed");
+
+            let after_restore: i64 = sqlx::query("SELECT COUNT(*) FROM quizzes")
+                .fetch_one(&pool)
+                .await
+                .expect("count after restore")
+                .get(0);
+            assert_eq!(after_restore, 0);
 
             pool.close().await;
         });

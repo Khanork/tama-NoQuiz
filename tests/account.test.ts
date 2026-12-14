@@ -2,10 +2,38 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_BUNDLE_SCHEMA_VERSION,
   applyAccountPreferences,
+  buildAccountBundle,
   getAccountPreferences,
   validateAccountBundle,
 } from "@/services/account";
+import { formatSenseiMessageForModel } from "@/services/sensei";
 import { installMockBrowserStorage } from "./helpers/browser-env";
+
+vi.mock("@/services/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/storage")>();
+  return {
+    ...actual,
+    getUserProfile: vi.fn(async () => ({
+      jlpt_level: "N4" as const,
+      auto_adjust_level: false,
+      estimated_level: "intermediate",
+      response_length: "natural" as const,
+      include_flashcard_vocab_in_conversations: true,
+      interests: ["food"],
+      topics_covered: ["cafe"],
+      recent_struggles: ["particles"],
+      total_sessions: 1,
+    })),
+    getSessions: vi.fn(async () => []),
+    getFlashcardReviewSessions: vi.fn(async () => []),
+    getVocabulary: vi.fn(async () => []),
+    getOngoingChats: vi.fn(async () => []),
+    getCustomScenarios: vi.fn(async () => []),
+    getStudyPlans: vi.fn(async () => []),
+    getShadowScripts: vi.fn(async () => []),
+    getSenseiThreads: vi.fn(async () => []),
+  };
+});
 
 function makeLegacyBackupObject() {
   return {
@@ -86,7 +114,7 @@ describe("account.ts", () => {
       voicevoxCpuThreads: 4,
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
-        quiz: { provider: "anthropic" },
+        sensei: { provider: "anthropic" },
       },
     });
 
@@ -99,8 +127,96 @@ describe("account.ts", () => {
     expect(validated.preferences.voicevoxCpuThreads).toBe(4);
     expect(validated.preferences.taskModelRouting).toEqual({
       feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
-      quiz: { provider: "anthropic" },
+      sensei: { provider: "anthropic" },
     });
+  });
+
+  it("accepts legacy backups containing quizzes, taskModelRouting.quiz, and Sensei open_quiz actions without error", () => {
+    installMockBrowserStorage();
+    const legacyWithQuiz = {
+      ...makeLegacyBackupObject(),
+      quizzes: [
+        {
+          id: "quiz-legacy-1",
+          title: "Old N5 Quiz",
+          instructions: "Choose one",
+          questions: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      senseiThreads: [
+        {
+          id: "thread-legacy-1",
+          summary: "",
+          createdAt: "2026-01-01T00:00:00Z",
+          lastActiveAt: "2026-01-01T00:05:00Z",
+          totalMessages: 1,
+          messages: [
+            {
+              id: "msg-legacy-quiz",
+              role: "assistant",
+              content: "I created an N5 quiz for you.",
+              timestamp: "2026-01-01T00:05:00Z",
+              action: {
+                type: "open_quiz",
+                quizId: "quiz-legacy-1",
+                label: "Open quiz",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    Object.assign(legacyWithQuiz.preferences, {
+      taskModelRouting: {
+        feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+        quiz: { provider: "anthropic" },
+      },
+    });
+
+    const validated = validateAccountBundle(legacyWithQuiz);
+    // Legacy quizzes are ignored, and taskModelRouting.quiz is stripped cleanly
+    expect(validated.quizzes).toBeUndefined();
+    expect(validated.preferences.taskModelRouting).toEqual({
+      feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+    });
+    expect(validated.senseiThreads).toHaveLength(1);
+
+    // Applying restored preferences persists only active routing tasks
+    applyAccountPreferences(validated.preferences);
+    const prefs = getAccountPreferences();
+    expect(prefs.taskModelRouting).toEqual({
+      feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
+    });
+
+    // Legacy Sensei message with open_quiz action formats cleanly as plain text without crashing
+    const legacyMsg = validated.senseiThreads![0].messages[0];
+    expect(formatSenseiMessageForModel(legacyMsg)).toEqual({
+      id: "msg-legacy-quiz",
+      role: "assistant",
+      content: "I created an N5 quiz for you.",
+      timestamp: "2026-01-01T00:05:00Z",
+    });
+  });
+
+  it("omits quizzes and legacy taskModelRouting.quiz from newly exported account bundles", async () => {
+    installMockBrowserStorage();
+    localStorage.setItem("tama_app_locale", "en");
+    localStorage.setItem(
+      "tama_task_model_routing",
+      JSON.stringify({
+        feedback: { provider: "anthropic" },
+        quiz: { provider: "openrouter" },
+      })
+    );
+
+    const exported = await buildAccountBundle();
+    expect("quizzes" in exported).toBe(false);
+    expect(exported.preferences.taskModelRouting).toEqual({
+      feedback: { provider: "anthropic" },
+    });
+    expect(JSON.stringify(exported)).not.toContain('"quiz"');
   });
 
   it("rejects invalid schemaVersion, corrupt vocab items, invalid voiceInputMode, or invalid taskModelRouting", () => {
@@ -155,7 +271,7 @@ describe("account.ts", () => {
       localToolsEnabled: true,
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
-        quiz: { provider: "anthropic" },
+        sensei: { provider: "anthropic" },
       },
       reasoningPreference: "low",
       automaticModelRecovery: false,
@@ -182,7 +298,7 @@ describe("account.ts", () => {
       localToolsEnabled: true,
       taskModelRouting: {
         feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
-        quiz: { provider: "anthropic" },
+        sensei: { provider: "anthropic" },
       },
       reasoningPreference: "low",
       automaticModelRecovery: false,

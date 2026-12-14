@@ -345,7 +345,7 @@ export interface AccountBundleV1 {
   vocabulary: VocabItem[];
   ongoingChats: OngoingChat[];
   customScenarios: Scenario[];
-  quizzes?: Quiz[];
+  quizzes?: unknown[];
   preferences: AccountPreferences;
   sensei?: SenseiThread;
   senseiThreads?: SenseiThread[];
