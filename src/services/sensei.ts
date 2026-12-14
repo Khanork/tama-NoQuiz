@@ -35,6 +35,11 @@ import {
   normalizeQuizOptionKey,
   stripQuizBlanks,
 } from "@/lib/quiz-quality";
+import {
+  detectRequestedJlptLevel,
+  evaluateQuizJlptLevelCoverage,
+  getRecommendedGrammarHintForLevel,
+} from "@/lib/jlpt-grammar";
 import type {
   AppLocale,
   Message,
@@ -778,6 +783,7 @@ export interface ParsedSenseiQuiz {
 
 export interface ValidateSenseiQuizOptions {
   recentPrompts?: readonly string[];
+  targetLevel?: import("@/types").JLPTLevel | null;
 }
 
 export function validateGeneratedSenseiQuiz(
@@ -876,6 +882,15 @@ export function validateGeneratedSenseiQuiz(
     errors.push(...findCrossQuizDuplicateErrors(promptList, options.recentPrompts));
   }
 
+  if (options?.targetLevel === "N4" || options?.targetLevel === "N3") {
+    const coverage = evaluateQuizJlptLevelCoverage(cappedQuestions, options.targetLevel);
+    if (!coverage.meetsMinimumCoverage) {
+      errors.push(
+        `Quiz targets ${options.targetLevel}, but only ${coverage.matchedQuestionCount}/${coverage.totalQuestions} question(s) test ${options.targetLevel} grammar (need at least ${coverage.recommendedMinimum}; avoid N5-only past-tense drills)`
+      );
+    }
+  }
+
   if (errors.length > 0) {
     return { parsed: null, errors };
   }
@@ -901,7 +916,8 @@ function buildSenseiQuizPrompt(
   context: SenseiRequestContext,
   thread: SenseiThread,
   accountSummary: string,
-  recentPrompts: readonly string[] = []
+  recentPrompts: readonly string[] = [],
+  targetLevel: import("@/types").JLPTLevel | null = null
 ): string {
   const preferredLanguage = detectPreferredSenseiLanguage(thread.messages, context.locale);
   const fallbackLanguage = getLocaleFallbackLanguage(context.locale);
@@ -915,6 +931,8 @@ function buildSenseiQuizPrompt(
           .map((p) => `- ${p}`)
           .join("\n")}`
       : "";
+  const levelHint = targetLevel ? getRecommendedGrammarHintForLevel(targetLevel) : null;
+  const levelHintBlock = levelHint ? `\n- ${levelHint}` : "";
 
   return `You are Tama generating a standalone Japanese learning quiz for a desktop app.
 
@@ -948,7 +966,7 @@ Output schema:
 Rules:
 - The student's current preferred response language is ${preferredLanguage}. If ambiguous, fall back to ${fallbackLanguage}.
 - Create ${MIN_SENSEI_QUIZ_QUESTIONS} to ${MAX_SENSEI_QUIZ_QUESTIONS} questions.
-- Focus tightly on the student's request and recent struggles.
+- Focus tightly on the student's request and recent struggles.${levelHintBlock}
 - Prefer multiple_choice when possible because it is the easiest format to render and complete.
 - Write a clear, descriptive topic title naming the JLPT level or grammar focus (e.g. "N5 助詞と過去形の練習"). NEVER use vague filler titles or options like "なにかをしました", "テスト", or "choice A".
 - Every question MUST be unique (do NOT repeat the same sentence stem or copy the example below verbatim).
@@ -983,9 +1001,10 @@ function buildSenseiQuizRepairPrompt(
   context: SenseiRequestContext,
   thread: SenseiThread,
   accountSummary: string,
-  recentPrompts: readonly string[] = []
+  recentPrompts: readonly string[] = [],
+  targetLevel: import("@/types").JLPTLevel | null = null
 ): string {
-  return `${buildSenseiQuizPrompt(context, thread, accountSummary, recentPrompts)}
+  return `${buildSenseiQuizPrompt(context, thread, accountSummary, recentPrompts, targetLevel)}
 
 Repair the invalid quiz draft based on VALIDATION ERRORS:
 - Replace any completed declarative sentence lacking a blank or any dangling blank after "。" with a proper blank "（\u3000）" inside a sentence clause.
@@ -1024,7 +1043,14 @@ export async function generateSenseiQuiz(
   accountSummary: string
 ): Promise<Quiz> {
   const recentPrompts = await loadRecentQuizPrompts();
-  const systemPrompt = buildSenseiQuizPrompt(context, thread, accountSummary, recentPrompts);
+  const targetLevel = detectRequestedJlptLevel(request);
+  const systemPrompt = buildSenseiQuizPrompt(
+    context,
+    thread,
+    accountSummary,
+    recentPrompts,
+    targetLevel
+  );
   const userMessage = `Create a standalone quiz for this request:\n${request}`;
   const rawResponse = await sendStructuredMessage(
     [{ id: "sensei-quiz-request", role: "user", content: userMessage, timestamp: new Date().toISOString() }],
@@ -1036,7 +1062,7 @@ export async function generateSenseiQuiz(
       subject: "the quiz",
     }
   );
-  let validation = validateGeneratedSenseiQuiz(rawResponse, { recentPrompts });
+  let validation = validateGeneratedSenseiQuiz(rawResponse, { recentPrompts, targetLevel });
 
   if (!validation.parsed) {
     console.warn("Sensei quiz validation failed; retrying once:", validation.errors.join("; "));
@@ -1054,7 +1080,7 @@ export async function generateSenseiQuiz(
           timestamp: new Date().toISOString(),
         },
       ],
-      buildSenseiQuizRepairPrompt(context, thread, accountSummary, recentPrompts),
+      buildSenseiQuizRepairPrompt(context, thread, accountSummary, recentPrompts, targetLevel),
       {
         task: "quiz",
         responseSchema: SENSEI_QUIZ_RESPONSE_SCHEMA,
@@ -1062,7 +1088,7 @@ export async function generateSenseiQuiz(
         subject: "the quiz",
       }
     );
-    validation = validateGeneratedSenseiQuiz(repairedRawResponse, { recentPrompts });
+    validation = validateGeneratedSenseiQuiz(repairedRawResponse, { recentPrompts, targetLevel });
 
     if (!validation.parsed) {
       const reasonSummary = validation.errors.slice(0, 3).join("; ");

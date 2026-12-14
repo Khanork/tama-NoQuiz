@@ -3,6 +3,10 @@ import {
   computePromptStemSimilarity,
   hasDanglingBlankAfterFinishedSentence,
 } from "@/lib/quiz-quality";
+import {
+  detectRequestedJlptLevel,
+  evaluateQuizJlptLevelCoverage,
+} from "@/lib/jlpt-grammar";
 import { isPlaceholderQuizText, validateGeneratedSenseiQuiz } from "@/services/sensei";
 import {
   ALL_LABELED_QUESTIONS_20,
@@ -204,5 +208,87 @@ describe("quiz quality — Task 2 deterministic validation on the 20 labeled que
 
     expect(res.errors).toEqual([]);
     expect(res.parsed?.questions).toHaveLength(5);
+  });
+});
+
+describe("quiz quality — Task 4 JLPT level grammar coverage check", () => {
+  it("flags Quiz 4 (titled N4) because all 5 questions only test N5 grammar", () => {
+    const quiz4 = LABELED_QUIZZES_20[3];
+    expect(detectRequestedJlptLevel("Give me an N4 grammar quiz")).toBe("N4");
+    expect(detectRequestedJlptLevel("Ｎ４の文法クイズ", quiz4.title)).toBe("N4");
+
+    const coverage = evaluateQuizJlptLevelCoverage(quiz4.questions, "N4");
+    expect(coverage.matchedQuestionCount).toBe(0);
+    expect(coverage.meetsMinimumCoverage).toBe(false);
+
+    const validated = validateGeneratedSenseiQuiz(toRawQuizJson(quiz4), {
+      targetLevel: "N4",
+    });
+    expect(validated.parsed).toBeNull();
+    expect(
+      validated.errors.some((e) => e.includes("Quiz targets N4") && e.includes("0/5"))
+    ).toBe(true);
+  });
+
+  it("accepts a genuine N4 grammar quiz exercising ～ようにする, ～そうだ, ～てみる, ～てしまう, 受身", () => {
+    const realN4Quiz = {
+      reply: "N4文法のクイズを用意しました。",
+      quiz: {
+        title: "N4レベルの文法と表現",
+        instructions: "最も自然な表現を選んでください。",
+        questions: [
+          {
+            id: "q1",
+            type: "multiple_choice",
+            prompt: "健康のために、毎日歩く（\u3000）しています。",
+            options: ["ように", "ために", "そうに"],
+            correctAnswer: "ように",
+            explanation: "習慣をつける努力には「〜ようにする」を使います。",
+          },
+          {
+            id: "q2",
+            type: "multiple_choice",
+            prompt: "空が暗くなってきました。今にも雨が降り（\u3000）です。",
+            options: ["そう", "らしい", "はず"],
+            correctAnswer: "そう",
+            explanation: "見た目からの推量には「ます形＋そうだ」を使います。",
+          },
+          {
+            id: "q3",
+            type: "multiple_choice",
+            prompt: "新しいカフェができたので、今度行って（\u3000）たいです。",
+            options: ["み", "おき", "しまい"],
+            correctAnswer: "み",
+            explanation: "試しに何かするときは「〜てみる」を使います。",
+          },
+          {
+            id: "q4",
+            type: "multiple_choice",
+            prompt: "寝坊して、大事な電車に乗り遅れて（\u3000）。",
+            options: ["しまいました", "おきました", "みました"],
+            correctAnswer: "しまいました",
+            explanation: "残念な結果を表すときは「〜てしまう」を使います。",
+          },
+          {
+            id: "q5",
+            type: "multiple_choice",
+            prompt: "満員電車で知らない人に足を踏ま（\u3000）。",
+            options: ["れました", "せました", "いました"],
+            correctAnswer: "れました",
+            explanation: "迷惑を受けたときは受身形「踏まれました」を使います。",
+          },
+        ],
+      },
+    };
+
+    const coverage = evaluateQuizJlptLevelCoverage(realN4Quiz.quiz.questions, "N4");
+    expect(coverage.matchedQuestionCount).toBe(5);
+    expect(coverage.meetsMinimumCoverage).toBe(true);
+
+    const validated = validateGeneratedSenseiQuiz(JSON.stringify(realN4Quiz), {
+      targetLevel: "N4",
+    });
+    expect(validated.errors).toEqual([]);
+    expect(validated.parsed?.questions).toHaveLength(5);
   });
 });
