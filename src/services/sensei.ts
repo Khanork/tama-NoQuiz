@@ -12,6 +12,8 @@ import {
   type JsonSchemaRequest,
 } from "@/services/claude";
 import { getActiveStudyPlan } from "@/services/study-plan";
+import { hydrateQuizReadingsOffline } from "@/services/quiz-readings";
+import { isTauriRuntime } from "@/services/secrets";
 import { SENSEI_TOOLS } from "@/services/tools";
 import {
   deleteSenseiThread,
@@ -1105,7 +1107,7 @@ export async function generateSenseiQuiz(
   const parsed = validation.parsed;
 
   const now = new Date().toISOString();
-  const quiz: Quiz = {
+  let quiz: Quiz = {
     id: crypto.randomUUID(),
     title: parsed.title,
     titleReading: parsed.titleReading,
@@ -1118,6 +1120,14 @@ export async function generateSenseiQuiz(
     introMessage: parsed.introMessage,
     questions: parsed.questions,
   };
+
+  if (isTauriRuntime()) {
+    try {
+      quiz = await hydrateQuizReadingsOffline(quiz);
+    } catch (readingError) {
+      console.warn("Offline Lindera quiz readings skipped:", readingError);
+    }
+  }
 
   await saveQuiz(quiz);
   emitDataChanged("quiz-write");

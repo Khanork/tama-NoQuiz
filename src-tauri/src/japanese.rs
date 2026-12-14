@@ -755,6 +755,15 @@ mod tests {
         let analysis = analyze_japanese("N5レベルの練習！AIと100%会話").expect("analyze");
         assert_eq!(analysis.hiragana, "N5れべるのれんしゅう！AIと100%かいわ");
 
+        // Exact titles from user's real quizzes: N5/N4 must NEVER become えいご / にーよん
+        let n5_title = to_hiragana("N5レベルの文法と過去形").expect("N5 title");
+        assert!(n5_title.starts_with("N5れべるのぶんぽうと"), "got {n5_title}");
+        assert!(!n5_title.contains("えいご"));
+        assert_eq!(
+            to_hiragana("N4レベルの文法と表現").expect("N4 title"),
+            "N4れべるのぶんぽうとひょうげん"
+        );
+
         // No Latin/digit/symbol token should ever have a reading or ruby reading
         for tok in &analysis.tokens {
             if !tok.is_japanese {

@@ -7,7 +7,13 @@ import {
   detectRequestedJlptLevel,
   evaluateQuizJlptLevelCoverage,
 } from "@/lib/jlpt-grammar";
+import {
+  hydrateQuizReadingsOffline,
+  quizNeedsReadingHydration,
+  readingDropsNonJapaneseTokens,
+} from "@/services/quiz-readings";
 import { isPlaceholderQuizText, validateGeneratedSenseiQuiz } from "@/services/sensei";
+import type { Quiz } from "@/types";
 import {
   ALL_LABELED_QUESTIONS_20,
   LABELED_QUIZZES_20,
@@ -290,5 +296,68 @@ describe("quiz quality — Task 4 JLPT level grammar coverage check", () => {
     });
     expect(validated.errors).toEqual([]);
     expect(validated.parsed?.questions).toHaveLength(5);
+  });
+});
+
+describe("quiz quality — Task 5 offline Lindera quiz readings preserving N5/N4", () => {
+  it("detects corrupted LLM readings that turn N5/N4 into えいご / にーよん", () => {
+    const q1 = LABELED_QUIZZES_20[0];
+    const q4 = LABELED_QUIZZES_20[3];
+
+    expect(readingDropsNonJapaneseTokens(q1.title, q1.titleReading)).toBe(true);
+    expect(readingDropsNonJapaneseTokens(q4.title, q4.titleReading)).toBe(true);
+    expect(readingDropsNonJapaneseTokens("N5レベルの文法と過去形", "N5れべるのぶんぽうとかこけい")).toBe(
+      false
+    );
+
+    const brokenSavedQuiz: Quiz = {
+      id: "quiz-n4-old",
+      title: q4.title,
+      titleReading: q4.titleReading,
+      instructions: q4.instructions,
+      instructionsReading: q4.instructionsReading,
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:00:00Z",
+      source: "sensei",
+      questions: [],
+    };
+    expect(quizNeedsReadingHydration(brokenSavedQuiz)).toBe(true);
+  });
+
+  it("hydrates quiz readings offline via converter without calling any LLM", async () => {
+    const q1 = LABELED_QUIZZES_20[0];
+    const mockLindera = async (text: string) =>
+      text
+        .replace("レベルの文法と過去形", "れべるのぶんぽうとかこけい")
+        .replace("次の問題に答えてください。", "つぎのもんだいにこたえてください。")
+        .replace("本", "ほん");
+
+    const quiz: Quiz = {
+      id: "quiz-n5-1",
+      title: q1.title,
+      titleReading: q1.titleReading, // corrupted "えいご..."
+      instructions: q1.instructions,
+      createdAt: "2026-12-14T00:00:00Z",
+      updatedAt: "2026-12-14T00:00:00Z",
+      source: "sensei",
+      questions: [
+        {
+          id: "q1",
+          type: "multiple_choice",
+          prompt: "わたしは本を（\u3000）。",
+          options: ["読みます", "読みました", "N5"],
+          correctAnswer: "読みます",
+          explanation: "説明です。",
+        },
+      ],
+    };
+
+    const hydrated = await hydrateQuizReadingsOffline(quiz, mockLindera);
+    expect(hydrated.titleReading).toBe("N5れべるのぶんぽうとかこけい");
+    expect(hydrated.instructionsReading).toBe("つぎのもんだいにこたえてください。");
+    expect(hydrated.questions[0].promptReading).toBe("わたしはほんを（\u3000）。");
+    // Pure non-Japanese option "N5" gets empty reading string, never fabricated hiragana
+    expect(hydrated.questions[0].optionReadings?.[2]).toBe("");
+    expect(quizNeedsReadingHydration(hydrated)).toBe(false);
   });
 });

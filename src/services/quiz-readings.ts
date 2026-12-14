@@ -1,5 +1,7 @@
 import { sendStructuredMessage, type JsonSchemaRequest } from "@/services/claude";
+import { japaneseToHiragana } from "@/services/japanese";
 import { extractJsonObject, parseLooseJsonObject } from "@/services/json-utils";
+import { isTauriRuntime } from "@/services/secrets";
 import { saveQuiz } from "@/services/storage";
 import type { Quiz } from "@/types";
 
@@ -38,6 +40,7 @@ const QUIZ_READINGS_RESPONSE_SCHEMA: JsonSchemaRequest = {
 };
 
 const JAPANESE_CHAR_REGEX = /[\u3040-\u30ff\u3400-\u9fff]/u;
+const LATIN_OR_DIGIT_TOKEN_REGEX = /[A-Za-z0-9]+/g;
 
 interface QuizQuestionReadingPatch {
   id: string;
@@ -51,8 +54,35 @@ function hasJapanese(text: string | undefined): boolean {
   return typeof text === "string" && JAPANESE_CHAR_REGEX.test(text);
 }
 
+/**
+ * Detect corrupted LLM-generated readings that phonetically mangled or dropped
+ * non-Japanese tokens (e.g. "N5レベルの文法と過去形" -> "えいごのぶんぽうとかこけい"
+ * or "N4レベルの文法と表現" -> "にーよんれべるのぶんぽうとひょうげん").
+ */
+export function readingDropsNonJapaneseTokens(
+  text: string | undefined,
+  reading: string | undefined
+): boolean {
+  if (!text || !reading) {
+    return false;
+  }
+  const tokens = text.normalize("NFKC").match(LATIN_OR_DIGIT_TOKEN_REGEX);
+  if (!tokens || tokens.length === 0) {
+    return false;
+  }
+  const normalizedReading = reading.normalize("NFKC").toLowerCase();
+  return tokens.some((token) => !normalizedReading.includes(token.toLowerCase()));
+}
+
 function needsReading(text: string | undefined, reading: string | undefined): boolean {
-  return hasJapanese(text) && !(typeof reading === "string" && reading.trim().length > 0);
+  if (!hasJapanese(text)) {
+    return false;
+  }
+  const trimmed = typeof reading === "string" ? reading.trim() : "";
+  if (trimmed.length === 0) {
+    return true;
+  }
+  return readingDropsNonJapaneseTokens(text, trimmed);
 }
 
 export function quizNeedsReadingHydration(quiz: Quiz): boolean {
@@ -181,9 +211,87 @@ Rules:
 - If an option has no Japanese, use an empty string in that position so the array length still matches.`;
 }
 
-export async function ensureQuizReadings(quiz: Quiz): Promise<Quiz> {
+async function convertReadingOffline(
+  text: string | undefined,
+  converter: (input: string) => Promise<string>
+): Promise<string | undefined> {
+  if (!text || !hasJapanese(text)) {
+    return undefined;
+  }
+  const converted = (await converter(text)).trim();
+  return converted || undefined;
+}
+
+/**
+ * Compute deterministic hiragana readings for all quiz fields using the
+ * local Rust Lindera IPADIC analyzer (0 LLM calls, preserves N5/N4/Latin/digits).
+ */
+export async function hydrateQuizReadingsOffline(
+  quiz: Quiz,
+  converter: (input: string) => Promise<string> = japaneseToHiragana
+): Promise<Quiz> {
+  const [titleReading, instructionsReading, questions] = await Promise.all([
+    convertReadingOffline(quiz.title, converter),
+    convertReadingOffline(quiz.instructions, converter),
+    Promise.all(
+      quiz.questions.map(async (question) => {
+        const [promptReading, optionReadings, correctAnswerReading, explanationReading] =
+          await Promise.all([
+            convertReadingOffline(question.prompt, converter),
+            question.options
+              ? Promise.all(
+                  question.options.map(async (option) =>
+                    hasJapanese(option) ? (await converter(option)).trim() : ""
+                  )
+                )
+              : Promise.resolve(undefined),
+            convertReadingOffline(question.correctAnswer, converter),
+            convertReadingOffline(question.explanation, converter),
+          ]);
+
+        return {
+          ...question,
+          promptReading,
+          optionReadings,
+          correctAnswerReading,
+          explanationReading,
+        };
+      })
+    ),
+  ]);
+
+  return {
+    ...quiz,
+    titleReading,
+    instructionsReading,
+    questions,
+  };
+}
+
+export async function ensureQuizReadings(
+  quiz: Quiz,
+  options?: { offlineConverter?: (input: string) => Promise<string> }
+): Promise<Quiz> {
   if (!quizNeedsReadingHydration(quiz)) {
     return quiz;
+  }
+
+  if (options?.offlineConverter || isTauriRuntime()) {
+    try {
+      const updated = await hydrateQuizReadingsOffline(
+        quiz,
+        options?.offlineConverter ?? japaneseToHiragana
+      );
+      if (JSON.stringify(updated) !== JSON.stringify(quiz)) {
+        await saveQuiz(updated);
+      }
+      return updated;
+    } catch (offlineError) {
+      console.warn(
+        "Offline Lindera quiz reading hydration failed; falling back to LLM:",
+        offlineError
+      );
+    }
   }
 
   const payload = {
