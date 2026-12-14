@@ -13,11 +13,13 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
+import { emitDataChanged } from "@/services/app-events";
 import { formatRelativeTime } from "@/services/locale-format";
 import {
   getOngoingChats,
   createOngoingChat,
   updateOngoingChatMeta,
+  deleteAllOngoingChats,
   deleteOngoingChat,
 } from "@/services/storage";
 import type { OngoingChat } from "@/types";
@@ -89,6 +91,8 @@ export function OngoingChatList({ onSelectChat }: OngoingChatListProps) {
   };
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
 
   const handleDeleteClick = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -99,7 +103,22 @@ export function OngoingChatList({ onSelectChat }: OngoingChatListProps) {
     e.stopPropagation();
     await deleteOngoingChat(id);
     setConfirmDeleteId(null);
+    emitDataChanged("ongoing-chat-write");
     await refreshChats();
+  };
+
+  const handleDeleteAllConfirm = async () => {
+    if (isDeletingAll) return;
+    setIsDeletingAll(true);
+    try {
+      await deleteAllOngoingChats();
+      setDeleteAllOpen(false);
+      setConfirmDeleteId(null);
+      emitDataChanged("ongoing-chat-write");
+      await refreshChats();
+    } finally {
+      setIsDeletingAll(false);
+    }
   };
 
   const handleDeleteCancel = (e: React.MouseEvent) => {
@@ -121,10 +140,23 @@ export function OngoingChatList({ onSelectChat }: OngoingChatListProps) {
     <div className="flex flex-col h-full max-w-3xl mx-auto p-4">
       <div className="flex items-center justify-between gap-3 mb-4">
         <h1 className="text-xl font-semibold">{t("common.personas")}</h1>
-        <Button size="sm" onClick={openCreateDialog}>
-          <Plus className="size-4 mr-1" />
-          {t("ongoing.newPersona")}
-        </Button>
+        <div className="flex items-center gap-2">
+          {chats.length > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setDeleteAllOpen(true)}
+            >
+              <Trash2 className="size-3.5 mr-1.5" />
+              {t("ongoing.deleteAll")}
+            </Button>
+          )}
+          <Button size="sm" onClick={openCreateDialog}>
+            <Plus className="size-4 mr-1" />
+            {t("ongoing.newPersona")}
+          </Button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -290,6 +322,36 @@ export function OngoingChatList({ onSelectChat }: OngoingChatListProps) {
               disabled={!name.trim() || !persona.trim()}
             >
               {editingChat ? t("common.save") : t("common.create")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={deleteAllOpen}
+        onOpenChange={(open) => !open && !isDeletingAll && setDeleteAllOpen(false)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("ongoing.deleteAllConfirmTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("ongoing.deleteAllConfirmDescription", { count: chats.length })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={isDeletingAll}
+              onClick={() => setDeleteAllOpen(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={isDeletingAll}
+              onClick={() => void handleDeleteAllConfirm()}
+            >
+              {t("common.delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

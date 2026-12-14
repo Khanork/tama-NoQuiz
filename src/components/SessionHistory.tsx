@@ -2,13 +2,24 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Toast } from "@/components/ui/toast";
 import { useI18n } from "@/i18n";
 import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
+import { emitDataChanged } from "@/services/app-events";
 import {
   addVocabItem,
+  deleteAllSessions,
+  deleteSession,
   getFlashcardReviewSessions,
   getOngoingChats,
   getSessions,
@@ -23,7 +34,7 @@ import type {
   Session,
   SessionFeedback,
 } from "@/types";
-import { Copy } from "lucide-react";
+import { Copy, Trash2 } from "lucide-react";
 
 const RATING_CONFIG = {
   needs_work: { key: "history.needsWork", variant: "destructive-soft" as const },
@@ -161,6 +172,17 @@ export function SessionHistory() {
     type: "success" | "error";
     text: string;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "single"; session: Session }
+    | { kind: "all" }
+    | null
+  >(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const sessionCount = useMemo(
+    () => entries.filter((entry) => entry.kind === "session").length,
+    [entries]
+  );
 
   const loadHistory = useCallback(() => {
     void Promise.all([
@@ -174,6 +196,8 @@ export function SessionHistory() {
 
   useEffect(() => {
     loadHistory();
+    window.addEventListener("tama-data-changed", loadHistory);
+    return () => window.removeEventListener("tama-data-changed", loadHistory);
   }, [loadHistory]);
 
   useEffect(() => {
@@ -237,6 +261,32 @@ export function SessionHistory() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      if (deleteTarget.kind === "single") {
+        await deleteSession(deleteTarget.session.id);
+        if (expandedId === deleteTarget.session.id) {
+          setExpandedId(null);
+        }
+        showMessage("success", t("history.sessionDeleted"));
+      } else {
+        await deleteAllSessions();
+        setExpandedId(null);
+        showMessage("success", t("history.allSessionsDeleted"));
+      }
+      setDeleteTarget(null);
+      emitDataChanged("history-write");
+      loadHistory();
+    } catch (error) {
+      console.error("Failed to delete session history:", error);
+      showMessage("error", t("history.deleteFailed"), 4000);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full max-w-3xl mx-auto p-4">
       {message && (
@@ -254,6 +304,17 @@ export function SessionHistory() {
             {entries.length} {t("history.activities")} · {vocabCount} {t("common.words")}
           </span>
         </div>
+        {sessionCount > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-destructive hover:text-destructive shrink-0"
+            onClick={() => setDeleteTarget({ kind: "all" })}
+          >
+            <Trash2 className="size-3.5 mr-1.5" />
+            {t("history.deleteAllSessions")}
+          </Button>
+        )}
       </div>
 
       {entries.length === 0 ? (
@@ -277,6 +338,11 @@ export function SessionHistory() {
                 onToggle={() => handleToggle(entry.id)}
                 onTabChange={setActiveTab}
                 onCopy={() => void handleCopyEntry(entry)}
+                onDeleteSession={
+                  entry.kind === "session"
+                    ? () => setDeleteTarget({ kind: "single", session: entry.session })
+                    : undefined
+                }
                 onShowMessage={showMessage}
                 onVocabularyAdded={refreshVocabCount}
               />
@@ -284,6 +350,43 @@ export function SessionHistory() {
           </div>
         </ScrollArea>
       )}
+
+      <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && !isDeleting && setDeleteTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {deleteTarget?.kind === "all"
+                ? t("history.deleteAllSessionsConfirmTitle")
+                : t("history.deleteSessionConfirmTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {deleteTarget?.kind === "all"
+                ? t("history.deleteAllSessionsConfirmDescription", { count: sessionCount })
+                : deleteTarget?.kind === "single"
+                  ? t("history.deleteSessionConfirmDescription", {
+                      title: deleteTarget.session.scenario.title,
+                    })
+                  : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={isDeleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {t("common.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -295,6 +398,7 @@ function HistoryCard({
   onToggle,
   onTabChange,
   onCopy,
+  onDeleteSession,
   onShowMessage,
   onVocabularyAdded,
 }: {
@@ -304,6 +408,7 @@ function HistoryCard({
   onToggle: () => void;
   onTabChange: (tab: DetailTab) => void;
   onCopy: () => void;
+  onDeleteSession?: () => void;
   onShowMessage: (type: "success" | "error", text: string, duration?: number) => void;
   onVocabularyAdded: () => void;
 }) {
@@ -418,6 +523,18 @@ function HistoryCard({
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                 </svg>
               </Button>
+              {onDeleteSession && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={onDeleteSession}
+                  title={t("history.deleteSession")}
+                  className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span className="sr-only">{t("history.deleteSession")}</span>
+                </Button>
+              )}
             </div>
           </div>
         </div>

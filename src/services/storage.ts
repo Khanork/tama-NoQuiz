@@ -325,6 +325,18 @@ export async function getLastSession(): Promise<Session | null> {
   return rows.length > 0 ? rowToSession(rows[0]) : null;
 }
 
+export async function deleteSession(id: string): Promise<boolean> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM sessions WHERE id = $1", [id]);
+  return result.rowsAffected > 0;
+}
+
+export async function deleteAllSessions(): Promise<number> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM sessions");
+  return result.rowsAffected;
+}
+
 export interface SenseiAccountSummaryData {
   stats: {
     sessionCount: number;
@@ -733,6 +745,12 @@ export async function deleteOngoingChat(id: string): Promise<boolean> {
   return result.rowsAffected > 0;
 }
 
+export async function deleteAllOngoingChats(): Promise<number> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM ongoing_chats");
+  return result.rowsAffected;
+}
+
 // ── Sensei thread ───────────────────────────────────────────────────
 
 interface SenseiRow {
@@ -789,6 +807,12 @@ export async function deleteSenseiThread(id: string): Promise<boolean> {
   const d = await getDb();
   const result = await d.execute("DELETE FROM sensei_threads WHERE id = $1", [id]);
   return result.rowsAffected > 0;
+}
+
+export async function deleteAllSenseiThreads(): Promise<number> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM sensei_threads");
+  return result.rowsAffected;
 }
 
 // ── Clear All Data ──────────────────────────────────────────────────

@@ -10,6 +10,7 @@ import {
 import { getActiveStudyPlan } from "@/services/study-plan";
 import { SENSEI_TOOLS } from "@/services/tools";
 import {
+  deleteAllSenseiThreads,
   deleteSenseiThread,
   getSenseiAccountSummaryData,
   getSenseiThread,
@@ -411,6 +412,12 @@ export async function removeSenseiThread(threadId: string): Promise<SenseiThread
   }
 
   return remainingThreads[0];
+}
+
+export async function removeAllSenseiThreads(): Promise<SenseiThread> {
+  await deleteAllSenseiThreads();
+  setActiveSenseiThreadId(null);
+  return createSenseiThread();
 }
 
 export async function sendSenseiUserMessage(

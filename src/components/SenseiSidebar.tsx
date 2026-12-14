@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BrailleLoader } from "@/components/ui/braille-loader";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -18,6 +26,7 @@ import {
   createSenseiThread,
   listSenseiThreads,
   loadSenseiThread,
+  removeAllSenseiThreads,
   removeSenseiThread,
   selectSenseiThread,
   sendSenseiUserMessage,
@@ -125,6 +134,7 @@ function SenseiConversation({
   onCreateNewChat,
   onToggleHistory,
   onDeleteThread,
+  onDeleteAllThreads,
   onSelectThread,
   onSend,
 }: {
@@ -139,11 +149,18 @@ function SenseiConversation({
   onCreateNewChat: () => Promise<void>;
   onToggleHistory: () => void;
   onDeleteThread: (threadId: string) => Promise<void>;
+  onDeleteAllThreads: () => Promise<void>;
   onSelectThread: (threadId: string) => Promise<void>;
   onSend: (text: string) => Promise<void>;
 }) {
   const { t } = useI18n();
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "single"; thread: SenseiThread }
+    | { kind: "all" }
+    | null
+  >(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -208,8 +225,22 @@ function SenseiConversation({
       </div>
       {historyOpen && (
         <div className="absolute top-14 left-3 right-3 z-20 overflow-hidden rounded-2xl border border-border bg-popover shadow-lg">
-          <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
-            {t("sensei.history")}
+          <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("sensei.history")}
+            </span>
+            {threads.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setDeleteTarget({ kind: "all" })}
+                className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+              >
+                <Trash2 className="size-3 mr-1" />
+                {t("sensei.deleteAllChats")}
+              </Button>
+            )}
           </div>
           {threads.length > 0 ? (
             <ScrollArea className="max-h-72">
@@ -236,7 +267,7 @@ function SenseiConversation({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      onClick={() => void onDeleteThread(item.id)}
+                      onClick={() => setDeleteTarget({ kind: "single", thread: item })}
                       title={t("sensei.deleteChat")}
                       className="mt-0.5 size-7 shrink-0 rounded-full text-muted-foreground hover:text-destructive"
                     >
@@ -252,6 +283,60 @@ function SenseiConversation({
           )}
         </div>
       )}
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && !isDeleting && setDeleteTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {deleteTarget?.kind === "all"
+                ? t("sensei.deleteAllChatsConfirmTitle")
+                : t("sensei.deleteChatConfirmTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {deleteTarget?.kind === "all"
+                ? t("sensei.deleteAllChatsConfirmDescription", { count: threads.length })
+                : deleteTarget?.kind === "single"
+                  ? t("sensei.deleteChatConfirmDescription", {
+                      title: formatThreadTitle(deleteTarget.thread),
+                    })
+                  : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeleting}
+              onClick={async () => {
+                if (!deleteTarget || isDeleting) return;
+                setIsDeleting(true);
+                try {
+                  if (deleteTarget.kind === "all") {
+                    await onDeleteAllThreads();
+                  } else {
+                    await onDeleteThread(deleteTarget.thread.id);
+                  }
+                  setDeleteTarget(null);
+                } finally {
+                  setIsDeleting(false);
+                }
+              }}
+            >
+              {t("common.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-3 px-4 pt-14 pb-28">
           {thread && thread.messages.length > 0 ? (
@@ -443,6 +528,18 @@ export function SenseiSidebar({
     }
   };
 
+  const handleDeleteAllThreads = async () => {
+    try {
+      setError(null);
+      const replacement = await removeAllSenseiThreads();
+      setThread(replacement);
+      setThreads(await listSenseiThreads());
+      setHistoryOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete Sensei chats");
+    }
+  };
+
   useEffect(() => {
     if (!open || !pendingPromptRequest || isLoading) {
       return;
@@ -473,6 +570,7 @@ export function SenseiSidebar({
             onCreateNewChat={handleCreateNewChat}
             onToggleHistory={() => setHistoryOpen((value) => !value)}
             onDeleteThread={handleDeleteThread}
+            onDeleteAllThreads={handleDeleteAllThreads}
             onSelectThread={handleSelectThread}
             onSend={handleSend}
           />
@@ -502,6 +600,7 @@ export function SenseiSidebar({
             onCreateNewChat={handleCreateNewChat}
             onToggleHistory={() => setHistoryOpen((value) => !value)}
             onDeleteThread={handleDeleteThread}
+            onDeleteAllThreads={handleDeleteAllThreads}
             onSelectThread={handleSelectThread}
             onSend={handleSend}
           />
@@ -527,6 +626,7 @@ export function SenseiSidebar({
         onCreateNewChat={handleCreateNewChat}
         onToggleHistory={() => setHistoryOpen((value) => !value)}
         onDeleteThread={handleDeleteThread}
+        onDeleteAllThreads={handleDeleteAllThreads}
         onSelectThread={handleSelectThread}
         onSend={handleSend}
       />
