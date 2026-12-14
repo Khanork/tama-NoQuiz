@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { JapaneseText } from "@/components/japanese/JapaneseText";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { translateJapaneseText } from "@/services/claude";
 import { SimpleMarkdown } from "@/lib/simple-markdown";
 import { speak } from "@/services/tts";
@@ -20,6 +22,7 @@ export function MessageBubble({
   layout = "default",
 }: MessageBubbleProps) {
   const { locale, t } = useI18n();
+  const [showFurigana] = useShowFurigana();
   const [translations, setTranslations] = useState<Partial<Record<AppLocale, string>>>({});
   const [translationErrors, setTranslationErrors] = useState<Partial<Record<AppLocale, string>>>({});
   const [isTranslating, setIsTranslating] = useState(false);
@@ -116,7 +119,13 @@ export function MessageBubble({
             isUser ? "bg-primary text-primary-foreground" : "bg-muted"
           }`}
         >
-          <SimpleMarkdown content={message.content} className={isSenseiLike ? "text-sm" : "text-lg"} />
+          <div className={isSenseiLike ? "text-sm" : "text-lg"}>
+            <JapaneseText
+              text={message.content}
+              showFurigana={showFurigana}
+              sourceSession="conversation"
+            />
+          </div>
 
           {isAssistant && (
             <>

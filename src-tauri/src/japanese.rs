@@ -336,6 +336,125 @@ fn get_segmenter() -> Result<&'static Segmenter, String> {
     }
 }
 
+/// Irregular Japanese counter/date expressions that IPADIC splits into compositional
+/// readings (e.g. `一`+`人` -> `いちにん`, `二`+`日` -> `ににち`, `二`+`十`+`歳` -> `にじゅっさい`).
+/// Matched longest-first (up to 3 adjacent tokens) only when NOT preceded by another numeral
+/// so compound numbers like `十一人` (`じゅういちにん`) or `二十二日` (`にじゅうににち`) stay intact.
+const IRREGULAR_COUNTER_DATE_EXCEPTIONS: &[(&str, &str)] = &[
+    ("二十歳", "はたち"),
+    ("二十日", "はつか"),
+    ("一人", "ひとり"),
+    ("二人", "ふたり"),
+    ("二日", "ふつか"),
+    ("三日", "みっか"),
+    ("四日", "よっか"),
+    ("五日", "いつか"),
+    ("六日", "むいか"),
+    ("七日", "なのか"),
+    ("八日", "ようか"),
+    ("九日", "ここのか"),
+    ("十日", "とおか"),
+];
+
+fn is_numeric_token(token: &JapaneseToken) -> bool {
+    if token.pos_detail == "数" {
+        return true;
+    }
+    token.surface.chars().last().is_some_and(|c| {
+        c.is_ascii_digit()
+            || matches!(
+                c,
+                '０'..='９'
+                    | '〇'
+                    | '零'
+                    | '一'
+                    | '二'
+                    | '三'
+                    | '四'
+                    | '五'
+                    | '六'
+                    | '七'
+                    | '八'
+                    | '九'
+                    | '十'
+                    | '百'
+                    | '千'
+                    | '万'
+                    | '億'
+                    | '兆'
+            )
+    })
+}
+
+fn lookup_counter_date_exception(surface: &str) -> Option<&'static str> {
+    IRREGULAR_COUNTER_DATE_EXCEPTIONS
+        .iter()
+        .find_map(|&(pat, reading)| (pat == surface).then_some(reading))
+}
+
+fn apply_reading_exceptions(tokens: Vec<JapaneseToken>) -> Vec<JapaneseToken> {
+    let mut out: Vec<JapaneseToken> = Vec::with_capacity(tokens.len());
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        let preceded_by_number = out.last().is_some_and(is_numeric_token);
+
+        // Try longest-first multi-token counter/date match (3 -> 2 -> 1 tokens) when not after a numeral
+        let mut matched: Option<(usize, String, &'static str)> = None;
+        if !preceded_by_number {
+            let max_span = (tokens.len() - i).min(3);
+            for span in (1..=max_span).rev() {
+                let slice = &tokens[i..i + span];
+                // Ensure contiguous byte span (no skipped whitespace)
+                let contiguous = slice
+                    .windows(2)
+                    .all(|w| w[0].byte_end == w[1].byte_start);
+                if !contiguous {
+                    continue;
+                }
+                let combined: String = slice.iter().map(|t| t.surface.as_str()).collect();
+                if let Some(reading) = lookup_counter_date_exception(&combined) {
+                    matched = Some((span, combined, reading));
+                    break;
+                }
+            }
+        }
+
+        if let Some((span, surface, reading)) = matched {
+            let first = &tokens[i];
+            let last = &tokens[i + span - 1];
+            let ruby_segments = build_ruby_segments(&surface, Some(reading));
+            out.push(JapaneseToken {
+                base_form: surface.clone(),
+                surface,
+                reading: Some(reading.to_string()),
+                pos: "名詞".to_string(),
+                pos_detail: first.pos_detail.clone(),
+                is_japanese: true,
+                byte_start: first.byte_start,
+                byte_end: last.byte_end,
+                ruby_segments,
+            });
+            i += span;
+            continue;
+        }
+
+        let mut token = tokens[i].clone();
+        // Normalize IPADIC's default `にっぽん` reading of `日本` / `日本人` to everyday `にほん` / `にほんじん`.
+        if token.surface == "日本" && token.reading.as_deref() == Some("にっぽん") {
+            token.reading = Some("にほん".to_string());
+            token.ruby_segments = build_ruby_segments(&token.surface, token.reading.as_deref());
+        } else if token.surface == "日本人" && token.reading.as_deref() == Some("にっぽんじん") {
+            token.reading = Some("にほんじん".to_string());
+            token.ruby_segments = build_ruby_segments(&token.surface, token.reading.as_deref());
+        }
+        out.push(token);
+        i += 1;
+    }
+
+    out
+}
+
 pub fn analyze_japanese(text: &str) -> Result<JapaneseAnalysis, String> {
     if text.is_empty() {
         return Ok(JapaneseAnalysis {
@@ -350,8 +469,7 @@ pub fn analyze_japanese(text: &str) -> Result<JapaneseAnalysis, String> {
         .segment(Cow::Borrowed(text))
         .map_err(|e| format!("Morphological analysis failed: {e}"))?;
 
-    let mut tokens = Vec::with_capacity(raw_tokens.len());
-    let mut hiragana = String::with_capacity(text.len());
+    let mut initial_tokens = Vec::with_capacity(raw_tokens.len());
 
     for raw in raw_tokens.iter_mut() {
         let surface = raw.surface.as_ref().to_string();
@@ -395,15 +513,9 @@ pub fn analyze_japanese(text: &str) -> Result<JapaneseAnalysis, String> {
             }
         };
 
-        if let Some(ref r) = reading {
-            hiragana.push_str(r);
-        } else {
-            hiragana.push_str(&surface);
-        }
-
         let ruby_segments = build_ruby_segments(&surface, reading.as_deref());
 
-        tokens.push(JapaneseToken {
+        initial_tokens.push(JapaneseToken {
             surface,
             base_form,
             reading,
@@ -414,6 +526,16 @@ pub fn analyze_japanese(text: &str) -> Result<JapaneseAnalysis, String> {
             byte_end,
             ruby_segments,
         });
+    }
+
+    let tokens = apply_reading_exceptions(initial_tokens);
+    let mut hiragana = String::with_capacity(text.len());
+    for token in &tokens {
+        if let Some(ref r) = token.reading {
+            hiragana.push_str(r);
+        } else {
+            hiragana.push_str(&token.surface);
+        }
     }
 
     Ok(JapaneseAnalysis {
@@ -901,10 +1023,95 @@ mod tests {
             );
         }
 
-        // Sanity assertion: IPADIC must read the vast majority of common tricky words right.
+        // With the counter/date/日本 reading exception table, all 32 tricky readings should pass!
+        assert_eq!(
+            exact_hits,
+            tricky_cases.len(),
+            "Expected all {} tricky readings to match, got {exact_hits}",
+            tricky_cases.len()
+        );
+    }
+
+    #[test]
+    fn reading_exceptions_handle_irregular_counters_dates_and_nihon_safely() {
+        let cases = [
+            ("一人", "ひとり"),
+            ("二人", "ふたり"),
+            ("二十歳", "はたち"),
+            ("二日", "ふつか"),
+            ("三日", "みっか"),
+            ("四日", "よっか"),
+            ("五日", "いつか"),
+            ("六日", "むいか"),
+            ("七日", "なのか"),
+            ("八日", "ようか"),
+            ("九日", "ここのか"),
+            ("十日", "とおか"),
+            ("二十日", "はつか"),
+            ("日本", "にほん"),
+            ("日本語", "にほんご"),
+            ("日本人", "にほんじん"),
+            ("一人で行きました", "ひとりでいきました"),
+            ("二人で話しましょう", "ふたりではなしましょう"),
+            ("二十歳になりました", "はたちになりました"),
+            ("二日から十日まで休みです", "ふつかからとおかまでやすみです"),
+            ("二十日に日本へ行きます", "はつかににほんへいきます"),
+        ];
+        for (input, expected) in cases {
+            let analysis = analyze_japanese(input).expect("analyze exception case");
+            assert_eq!(
+                analysis.hiragana, expected,
+                "Reading mismatch for '{input}'"
+            );
+        }
+
+        // Merged exception token keeps clean ruby_segments and single token boundary
+        let hitori = analyze_japanese("一人で行きます").expect("analyze 一人で行きます");
+        assert_eq!(hitori.tokens[0].surface, "一人");
+        assert_eq!(hitori.tokens[0].reading.as_deref(), Some("ひとり"));
+        assert_eq!(
+            hitori.tokens[0].ruby_segments,
+            vec![RubySegment {
+                text: "一人".to_string(),
+                reading: Some("ひとり".to_string()),
+            }]
+        );
+
+        // Compound numerals MUST NOT be mis-rewritten by the single-digit counter/date table
+        let eleven_people = to_hiragana("十一人").expect("analyze 十一人");
         assert!(
-            exact_hits >= 25,
-            "Expected at least 25/32 tricky readings to match, got {exact_hits}"
+            !eleven_people.contains("ひとり"),
+            "十一人 should not become じゅうひとり (got {eleven_people})"
+        );
+        let twenty_second = to_hiragana("二十二日").expect("analyze 二十二日");
+        assert!(
+            !twenty_second.contains("ふつか"),
+            "二十二日 should not become にじゅうふつか (got {twenty_second})"
+        );
+        let twelfth = to_hiragana("十二日").expect("analyze 十二日");
+        assert!(
+            !twelfth.contains("ふつか"),
+            "十二日 should not become じゅうふつか (got {twelfth})"
+        );
+    }
+
+    #[test]
+    fn bare_kana_lookup_returns_multiple_matching_homograph_entries() {
+        let path = bundled_jmdict_path();
+        let backend = JmdictCommonBackend::load_from_gz_path(&path)
+            .expect("bundled jmdict-eng-common.json.gz should load");
+
+        let hashi = backend.lookup("はし", None, 10).expect("lookup はし");
+        assert!(
+            hashi.len() >= 2,
+            "Expected bare kana 'はし' to return multiple homographs (橋/箸/端), got {}",
+            hashi.len()
+        );
+        let toru = backend.lookup("とる", None, 10).expect("lookup とる");
+        assert!(
+            toru.len() >= 2,
+            "Expected bare kana 'とる' to return multiple homographs (取る/撮る/採る), got {}",
+            toru.len()
         );
     }
 

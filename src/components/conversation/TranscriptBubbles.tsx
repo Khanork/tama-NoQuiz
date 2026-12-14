@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { JapaneseText } from "@/components/japanese/JapaneseText";
 import { BrailleLoader } from "@/components/ui/braille-loader";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { Check, Copy, Languages, Volume2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { speak } from "@/services/tts";
@@ -39,6 +41,7 @@ export function TranscriptBubbles({
   onReplayAudio,
 }: TranscriptBubblesProps) {
   const { locale, t } = useI18n();
+  const [showFurigana] = useShowFurigana();
   const containerRef = useRef<HTMLDivElement>(null);
   const [translations, setTranslations] = useState<Record<string, string>>({});
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
@@ -170,7 +173,13 @@ export function TranscriptBubbles({
                     : "bg-secondary text-secondary-foreground rounded-bl-md border border-border/60"
                 }`}
               >
-                <div>{renderMarkdown(message.content)}</div>
+                <div>
+                  <JapaneseText
+                    text={message.content}
+                    showFurigana={showFurigana}
+                    sourceSession="conversation"
+                  />
+                </div>
 
                 {isShowingTranslation && translation && (
                   <div className="mt-2 pt-2 border-t border-current/15 text-xs text-current/75">

@@ -815,6 +815,49 @@ export async function deleteAllSenseiThreads(): Promise<number> {
   return result.rowsAffected;
 }
 
+// ── Dictionary Gloss Translation Cache ──────────────────────────────
+
+interface DictGlossCacheRow {
+  glosses_json: string;
+}
+
+export async function getCachedDictionaryGlosses(
+  entryId: string,
+  language: string,
+  model: string
+): Promise<string[] | null> {
+  const d = await getDb();
+  const rows = await d.select<DictGlossCacheRow[]>(
+    `SELECT glosses_json FROM dict_gloss_cache
+     WHERE entry_id = $1 AND language = $2 AND model = $3`,
+    [entryId, language, model]
+  );
+  if (rows.length === 0) return null;
+  try {
+    const parsed = JSON.parse(rows[0].glosses_json) as unknown;
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedDictionaryGlosses(
+  entryId: string,
+  language: string,
+  model: string,
+  glosses: string[]
+): Promise<void> {
+  const d = await getDb();
+  await d.execute(
+    `INSERT OR REPLACE INTO dict_gloss_cache (entry_id, language, model, glosses_json, updated_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [entryId, language, model, JSON.stringify(glosses), new Date().toISOString()]
+  );
+}
+
 // ── Clear All Data ──────────────────────────────────────────────────
 
 export async function clearAllData(): Promise<void> {

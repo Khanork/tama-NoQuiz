@@ -54,8 +54,63 @@ export interface DictionaryMetadata {
   attribution: string;
 }
 
+const JAPANESE_SCRIPT_REGEX = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+const KANJI_REGEX = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005-\u3007]/;
+const BARE_KANA_REGEX = /^[\u3040-\u309f\u30a0-\u30ffー]+$/;
+
+const ANALYSIS_CACHE_MAX = 500;
+const analysisCache = new Map<string, JapaneseAnalysis>();
+
+export function hasJapaneseScript(text: string): boolean {
+  return JAPANESE_SCRIPT_REGEX.test(text);
+}
+
+export function hasKanji(text: string): boolean {
+  return KANJI_REGEX.test(text);
+}
+
+export function isBareKanaQuery(query: string): boolean {
+  const trimmed = query.trim();
+  return trimmed.length > 0 && BARE_KANA_REGEX.test(trimmed);
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getCachedJapaneseAnalysis(text: string): JapaneseAnalysis | undefined {
+  const cached = analysisCache.get(text);
+  if (cached) {
+    // Refresh LRU recency
+    analysisCache.delete(text);
+    analysisCache.set(text, cached);
+  }
+  return cached;
+}
+
+export function clearJapaneseAnalysisCache(): void {
+  analysisCache.clear();
+}
+
 export async function analyzeJapaneseText(text: string): Promise<JapaneseAnalysis> {
-  return invoke<JapaneseAnalysis>("analyze_japanese_text", { text });
+  if (!text) {
+    return { text: "", hiragana: "", tokens: [] };
+  }
+
+  const cached = getCachedJapaneseAnalysis(text);
+  if (cached) {
+    return cached;
+  }
+
+  const result = await invoke<JapaneseAnalysis>("analyze_japanese_text", { text });
+  if (analysisCache.size >= ANALYSIS_CACHE_MAX) {
+    const oldestKey = analysisCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      analysisCache.delete(oldestKey);
+    }
+  }
+  analysisCache.set(text, result);
+  return result;
 }
 
 export async function japaneseToHiragana(text: string): Promise<string> {
@@ -66,9 +121,14 @@ export async function lookupJapaneseDictionary(
   query: string,
   options?: { readingHint?: string; limit?: number }
 ): Promise<DictionaryEntry[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  // For bare kana queries (e.g. とる, はし, かける), do not narrow by a reading hint so
+  // users see the full list of matching homograph entries.
+  const effectiveHint = isBareKanaQuery(trimmed) ? null : (options?.readingHint ?? null);
   return invoke<DictionaryEntry[]>("lookup_japanese_dictionary", {
-    query,
-    readingHint: options?.readingHint ?? null,
+    query: trimmed,
+    readingHint: effectiveHint,
     limit: options?.limit ?? null,
   });
 }

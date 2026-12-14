@@ -1,5 +1,6 @@
 export const API_ONBOARDING_DISMISSED_KEY = "tama_api_onboarding_dismissed";
 export const APP_LOCALE_KEY = "tama_app_locale";
+export const SHOW_FURIGANA_KEY = "tama_show_furigana";
 
 function emitConfigChanged(): void {
   window.dispatchEvent(new Event("tama-config-changed"));
@@ -40,5 +41,16 @@ export function setApiOnboardingDismissed(dismissed: boolean): void {
   }
 
   localStorage.removeItem(API_ONBOARDING_DISMISSED_KEY);
+  emitConfigChanged();
+}
+
+export function getShowFurigana(): boolean {
+  const stored = localStorage.getItem(SHOW_FURIGANA_KEY);
+  if (stored === "0") return false;
+  return true;
+}
+
+export function setShowFurigana(enabled: boolean): void {
+  localStorage.setItem(SHOW_FURIGANA_KEY, enabled ? "1" : "0");
   emitConfigChanged();
 }

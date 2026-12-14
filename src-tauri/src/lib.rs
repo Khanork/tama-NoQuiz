@@ -211,6 +211,21 @@ WHERE repetitions = 0;
         "#,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 12,
+            description: "Add dictionary gloss translation cache keyed by entry_id, language, and model",
+            sql: r#"
+CREATE TABLE IF NOT EXISTS dict_gloss_cache (
+  entry_id TEXT NOT NULL,
+  language TEXT NOT NULL,
+  model TEXT NOT NULL,
+  glosses_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (entry_id, language, model)
+);
+        "#,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 

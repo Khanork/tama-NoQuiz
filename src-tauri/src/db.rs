@@ -567,6 +567,7 @@ pub async fn clear_all_data_in_pool(pool: &SqlitePool) -> Result<(), String> {
         "shadow_scripts",
         "ongoing_chats",
         "sensei_threads",
+        "dict_gloss_cache",
     ] {
         sqlx::query(&format!("DELETE FROM {table}"))
             .execute(&mut *tx)

@@ -20,6 +20,7 @@ import {
   useVoiceTurnController,
   type VoiceTurnExecutionContext,
 } from "@/hooks/useVoiceTurnController";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useI18n } from "@/i18n";
 import {
   buildShadowPreviewSenseiViewContext,
@@ -61,6 +62,7 @@ interface VoiceModeScreenProps {
 
 export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: VoiceModeScreenProps) {
   const { locale, t } = useI18n();
+  const [showFurigana, , toggleFurigana] = useShowFurigana();
   const localizedScenario = localizeScenario(scenario, locale);
   const [messages, setMessages] = useState<Message[]>([]);
   const [started, setStarted] = useState(false);
@@ -977,6 +979,16 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}
           </Button>
+          {showCaptions && (
+            <Button
+              variant={showFurigana ? "secondary" : "ghost"}
+              size="sm"
+              onClick={toggleFurigana}
+              title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+            >
+              ふりがな
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={handleSwitchToText}>
             <Keyboard className="size-4 mr-1" />
             {t("scenario.textMode")}
@@ -1068,6 +1080,16 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
                     className="size-8 rounded-full"
                   >
                     <Mic className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={showFurigana ? "secondary" : "outline"}
+                    size="sm"
+                    onClick={toggleFurigana}
+                    title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+                    className="h-8 rounded-full px-2.5 text-xs"
+                  >
+                    ふりがな
                   </Button>
                   <Button
                     type="button"

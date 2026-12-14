@@ -12,6 +12,7 @@ import {
   useVoiceTurnController,
   type VoiceTurnExecutionContext,
 } from "@/hooks/useVoiceTurnController";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useI18n } from "@/i18n";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
@@ -49,6 +50,7 @@ interface OngoingChatScreenProps {
 
 export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingChatScreenProps) {
   const { t } = useI18n();
+  const [showFurigana, , toggleFurigana] = useShowFurigana();
   const [chat, setChat] = useState<OngoingChat | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -493,6 +495,16 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}
           </Button>
+          {showCaptions && (
+            <Button
+              variant={showFurigana ? "secondary" : "ghost"}
+              size="sm"
+              onClick={toggleFurigana}
+              title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+            >
+              ふりがな
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={handleSwitchToText}>
             <Keyboard className="size-4 mr-1" />
             {t("scenario.textMode")}
@@ -597,6 +609,16 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
                 className="size-8 rounded-full"
               >
                 <Mic className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant={showFurigana ? "secondary" : "outline"}
+                size="sm"
+                onClick={toggleFurigana}
+                title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+                className="h-8 rounded-full px-2.5 text-xs"
+              >
+                ふりがな
               </Button>
               <Button
                 type="button"
