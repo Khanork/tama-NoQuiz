@@ -99,6 +99,10 @@ import {
   getWhisperSelectorAction,
   shouldSwitchWhisperModelOnSelect,
 } from "@/lib/whisper-selector";
+import {
+  fetchOllamaInstalledModels,
+  isOllamaModelInstalled,
+} from "@/lib/ollama-tags";
 import { VoicevoxControl } from "@/components/VoicevoxControl";
 import { SBV2Control } from "@/components/SBV2Control";
 import { ThirdPartyCreditsDialog } from "@/components/ThirdPartyCreditsDialog";
@@ -267,6 +271,8 @@ export function Settings() {
   const [openrouterModel, setOpenrouterModelState] = useState("");
   const [localBaseUrl, setLocalBaseUrlState] = useState("");
   const [localModel, setLocalModelState] = useState("");
+  const [savedLocalModel, setSavedLocalModel] = useState(() => getLocalModel());
+  const [ollamaInstalledModels, setOllamaInstalledModels] = useState<string[] | null>(null);
   const [localApiKey, setLocalApiKeyState] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [loadingLocalModels, setLoadingLocalModels] = useState(false);
@@ -385,7 +391,9 @@ export function Settings() {
     if (existingOpenrouterKey) setOpenrouterKeyState(existingOpenrouterKey);
     setOpenrouterModelState(getOpenRouterModel());
     setLocalBaseUrlState(getLocalBaseUrl());
-    setLocalModelState(getLocalModel());
+    const storedLocalModel = getLocalModel();
+    setLocalModelState(storedLocalModel);
+    setSavedLocalModel(storedLocalModel);
     setLocalApiKeyState(getLocalApiKey() ?? "");
     setLocalToolsEnabledState(isLocalToolsEnabled());
     setTaskModelRoutingState(getTaskModelRouting());
@@ -403,6 +411,25 @@ export function Settings() {
       setProfileAboutYou(profile.aboutYou ?? "");
     });
   }, []);
+
+  useEffect(() => {
+    if (llmProvider !== "local") {
+      setOllamaInstalledModels(null);
+      return;
+    }
+
+    const endpoint = localBaseUrl.trim() || getLocalBaseUrl();
+    const controller = new AbortController();
+    void fetchOllamaInstalledModels(endpoint, { signal: controller.signal }).then((models) => {
+      if (!controller.signal.aborted) {
+        setOllamaInstalledModels(models);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [llmProvider, localBaseUrl, savedLocalModel]);
 
   useEffect(() => {
     const savedModel = getOpenRouterModel();
@@ -1004,8 +1031,14 @@ export function Settings() {
 
     setLoadingLocalModels(true);
     try {
-      const models = await listLocalModels(baseUrl, localApiKey || null);
+      const [models, ollamaTags] = await Promise.all([
+        listLocalModels(baseUrl, localApiKey || null),
+        fetchOllamaInstalledModels(baseUrl),
+      ]);
       setLocalModels(models);
+      if (ollamaTags !== null) {
+        setOllamaInstalledModels(ollamaTags);
+      }
       if (models.length === 0) {
         setMessage({ type: "error", text: t("settings.noLocalModels") });
         return;
@@ -1051,9 +1084,13 @@ export function Settings() {
     try {
       setLocalBaseUrl(baseUrl);
       setLocalModel(model);
+      setSavedLocalModel(model);
       await setLocalApiKey(localApiKey);
       setSecretStoreStatus(getSecretStoreStatus());
       setLocalBaseUrlState(baseUrl);
+      void fetchOllamaInstalledModels(baseUrl).then((tags) => {
+        setOllamaInstalledModels(tags);
+      });
       setMessage({ type: "success", text: t("settings.localConfigSaved") });
       setTimeout(() => setMessage(null), 3000);
     } catch (err) {
@@ -1827,30 +1864,68 @@ export function Settings() {
                   description={t("settings.localModelHelp")}
                   controlClassName="lg:min-w-[320px] lg:max-w-[420px]"
                   control={
-                    <div className="flex gap-2">
-                      <Input
-                        list="local-llm-models"
-                        placeholder={DEFAULT_LOCAL_MODEL}
-                        value={localModel}
-                        onChange={(e) => setLocalModelState(e.target.value)}
-                        className="flex-1"
-                      />
-                      <datalist id="local-llm-models">
-                        {localModels.map((model) => (
-                          <option key={model} value={model} />
-                        ))}
-                      </datalist>
-                      <Button
-                        variant="outline"
-                        size="icon"
-                        onClick={() => void handleLoadLocalModels()}
-                        disabled={loadingLocalModels}
-                        title={t("settings.loadLocalModels")}
-                        aria-label={t("settings.loadLocalModels")}
-                      >
-                        <RefreshCw className={`size-4 ${loadingLocalModels ? "animate-spin" : ""}`} />
-                      </Button>
-                      <Button onClick={handleSaveLocalConfig}>{t("common.save")}</Button>
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
+                        <Input
+                          list="local-llm-models"
+                          placeholder={DEFAULT_LOCAL_MODEL}
+                          value={localModel}
+                          onChange={(e) => setLocalModelState(e.target.value)}
+                          className="flex-1"
+                        />
+                        <datalist id="local-llm-models">
+                          {localModels.map((model) => (
+                            <option key={model} value={model} />
+                          ))}
+                        </datalist>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          onClick={() => void handleLoadLocalModels()}
+                          disabled={loadingLocalModels}
+                          title={t("settings.loadLocalModels")}
+                          aria-label={t("settings.loadLocalModels")}
+                        >
+                          <RefreshCw className={`size-4 ${loadingLocalModels ? "animate-spin" : ""}`} />
+                        </Button>
+                        <Button onClick={handleSaveLocalConfig}>{t("common.save")}</Button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>{t("settings.localActiveModel")}:</span>
+                        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                          {savedLocalModel}
+                        </code>
+                        {ollamaInstalledModels !== null &&
+                          isOllamaModelInstalled(savedLocalModel, ollamaInstalledModels) && (
+                            <Badge variant="success" className="text-[11px]">
+                              {t("settings.ollamaModelInstalled")}
+                            </Badge>
+                          )}
+                        {localModel.trim() && localModel.trim() !== savedLocalModel && (
+                          <Badge variant="warning" className="text-[11px]">
+                            {t("settings.localUnsavedChanges")}
+                          </Badge>
+                        )}
+                      </div>
+                      {ollamaInstalledModels !== null &&
+                        !isOllamaModelInstalled(savedLocalModel, ollamaInstalledModels) && (
+                          <div className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive space-y-1">
+                            <p className="font-medium">
+                              {t("settings.ollamaModelMissing", { model: savedLocalModel })}
+                            </p>
+                            {ollamaInstalledModels.length > 0 ? (
+                              <p className="text-muted-foreground">
+                                {t("settings.ollamaInstalledList", {
+                                  models: ollamaInstalledModels.join(", "),
+                                })}
+                              </p>
+                            ) : (
+                              <p className="text-muted-foreground">
+                                {t("settings.ollamaNoModelsInstalled")}
+                              </p>
+                            )}
+                          </div>
+                        )}
                     </div>
                   }
                 />
