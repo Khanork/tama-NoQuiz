@@ -44,6 +44,7 @@ export function VoiceDebugCaptureSection({
   const { t } = useI18n();
   const [status, setStatus] = useState<VoiceDebugStatus>(EMPTY_VOICE_DEBUG_STATUS);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isStartingRecording, setIsStartingRecording] = useState(false);
   const [isStoppingRecording, setIsStoppingRecording] = useState(false);
   const [recordExpectedInput, setRecordExpectedInput] = useState("");
   const [liveMeterPercent, setLiveMeterPercent] = useState(0);
@@ -157,7 +158,9 @@ export function VoiceDebugCaptureSection({
   };
 
   const handleStartSampleRecording = async () => {
+    if (isStartingRecording || status.isRecordingSample) return;
     setError(null);
+    setIsStartingRecording(true);
     stopPlayback();
     setLiveMeterPercent(0);
     setLiveDb("-60 dB");
@@ -167,6 +170,8 @@ export function VoiceDebugCaptureSection({
       syncStatus(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsStartingRecording(false);
     }
   };
 
@@ -364,11 +369,15 @@ export function VoiceDebugCaptureSection({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={isStoppingRecording}
+                  disabled={isStartingRecording || isStoppingRecording}
                   onClick={() => void handleStartSampleRecording()}
                   className="shrink-0"
                 >
-                  <Mic className="mr-1.5 size-3.5" />
+                  {isStartingRecording ? (
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  ) : (
+                    <Mic className="mr-1.5 size-3.5" />
+                  )}
                   {t("settings.voiceDebugStartRecord")}
                 </Button>
               )}

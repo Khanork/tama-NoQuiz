@@ -628,14 +628,16 @@ pub async fn start_debug_sample_recording(
         return Err(err);
     }
 
-    let mut lock = debug_state
-        .recorder
-        .lock()
-        .map_err(|e| e.to_string())?;
-    *lock = Some(SampleRecorderHandle {
-        shutdown,
-        worker: Some(worker),
-    });
+    {
+        let mut lock = debug_state
+            .recorder
+            .lock()
+            .map_err(|e| e.to_string())?;
+        *lock = Some(SampleRecorderHandle {
+            shutdown,
+            worker: Some(worker),
+        });
+    }
 
     Ok(build_status(&app, &debug_state))
 }
@@ -822,5 +824,24 @@ mod tests {
 
         wipe_dir(&dir);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn voice_debug_state_recorder_lock_does_not_deadlock_when_reading_status() {
+        let state = VoiceDebugState::new();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let worker = std::thread::spawn(Vec::new);
+        {
+            let mut lock = state.recorder.lock().expect("lock recorder");
+            *lock = Some(SampleRecorderHandle {
+                shutdown,
+                worker: Some(worker),
+            });
+        }
+        // Re-acquiring recorder lock (as `build_status` does) must succeed without deadlocking.
+        let is_recording = state.recorder.lock().expect("re-lock recorder").is_some();
+        assert!(is_recording);
+        state.stop_recorder_discard();
+        assert!(!state.recorder.lock().expect("check stopped").is_some());
     }
 }
