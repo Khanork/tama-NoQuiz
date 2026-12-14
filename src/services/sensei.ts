@@ -15,6 +15,7 @@ import { getActiveStudyPlan } from "@/services/study-plan";
 import { SENSEI_TOOLS } from "@/services/tools";
 import {
   deleteSenseiThread,
+  getQuizzes,
   getSenseiAccountSummaryData,
   getSenseiThread,
   getSenseiThreads,
@@ -23,6 +24,17 @@ import {
   saveSenseiThread,
   type SenseiAccountSummaryData,
 } from "@/services/storage";
+import {
+  MAX_QUIZ_OPTIONS,
+  MIN_QUIZ_OPTIONS,
+  findCrossQuizDuplicateErrors,
+  findIntraQuizDuplicateErrors,
+  hasDanglingBlankAfterFinishedSentence,
+  hasQuizBlank,
+  normalizeQuizComparisonText,
+  normalizeQuizOptionKey,
+  stripQuizBlanks,
+} from "@/lib/quiz-quality";
 import type {
   AppLocale,
   Message,
@@ -478,31 +490,11 @@ function resolveQuizAnswerReference(value: unknown, options?: string[]): string 
   return trimmed;
 }
 
-const QUIZ_BLANK_REGEX =
-  /(?:_{2,}|＿{2,}|[（([［【]\s*[\u3000\s_＿・\-－…○◯□？?]*[）)\]］】]|[◯○□])/u;
-
 const QUIZ_EXPLICIT_QUESTION_REGEX =
   /[？?]|どれですか|どちらですか|何ですか|なんですか|どう言いますか|どういいますか|正しい(?:文|表現|意味|読み方|答え)|選んでください|えらんでください/u;
 
-function stripQuizBlanks(prompt: string): string {
-  return prompt.replace(QUIZ_BLANK_REGEX, " ").trim();
-}
-
-function hasQuizBlank(prompt: string): boolean {
-  return QUIZ_BLANK_REGEX.test(prompt);
-}
-
 function isExplicitQuizQuestion(prompt: string): boolean {
   return QUIZ_EXPLICIT_QUESTION_REGEX.test(prompt);
-}
-
-function normalizeQuizComparisonText(text: string): string {
-  return text
-    .normalize("NFKC")
-    .trim()
-    .replace(/\s+/g, "")
-    .replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
-    .toLowerCase();
 }
 
 const PLACEHOLDER_EXACT_NORMALIZED = new Set([
@@ -662,23 +654,44 @@ function parseQuizQuestion(
     errors.push(`${label} is missing explanation`);
   }
 
-  const normalizedOptions =
-    type === "fill_blank"
-      ? undefined
-      : options
-        ? Array.from(new Set(options))
-        : undefined;
+  let normalizedOptions: string[] | undefined;
+  let hasDuplicateOptions = false;
+  if (type !== "fill_blank" && options) {
+    const seenOptionKeys = new Set<string>();
+    normalizedOptions = [];
+    for (const opt of options) {
+      const key = normalizeQuizOptionKey(opt);
+      if (seenOptionKeys.has(key)) {
+        hasDuplicateOptions = true;
+      } else {
+        seenOptionKeys.add(key);
+        normalizedOptions.push(opt);
+      }
+    }
+  }
 
   if (type === "multiple_choice" || type === "dropdown") {
-    if (!normalizedOptions || normalizedOptions.length < 2) {
-      errors.push(`${label} must have at least 2 distinct options`);
-    } else {
-      if (options && normalizedOptions.length !== options.length) {
-        errors.push(`${label} contains duplicate options`);
-      }
+    if (!normalizedOptions || normalizedOptions.length < MIN_QUIZ_OPTIONS) {
+      errors.push(`${label} must have at least ${MIN_QUIZ_OPTIONS} distinct options`);
+    } else if (normalizedOptions.length > MAX_QUIZ_OPTIONS) {
+      errors.push(`${label} must have at most ${MAX_QUIZ_OPTIONS} distinct options`);
+    }
+    if (hasDuplicateOptions) {
+      errors.push(`${label} contains duplicate options`);
+    }
+    if (normalizedOptions) {
       const placeholderOption = normalizedOptions.find((opt) => isPlaceholderQuizText(opt));
       if (placeholderOption) {
         errors.push(`${label} contains placeholder option "${placeholderOption}"`);
+      }
+      if (prompt) {
+        const promptNorm = normalizeQuizOptionKey(prompt);
+        const echoedOption = normalizedOptions.find(
+          (opt) => normalizeQuizOptionKey(opt) === promptNorm
+        );
+        if (echoedOption) {
+          errors.push(`${label} contains an option identical to the prompt`);
+        }
       }
       if (correctAnswer && !normalizedOptions.includes(correctAnswer)) {
         errors.push(`${label} correctAnswer "${correctAnswer}" is not in options`);
@@ -688,6 +701,11 @@ function parseQuizQuestion(
 
   if (prompt) {
     const promptHasBlank = hasQuizBlank(prompt);
+    if (promptHasBlank && hasDanglingBlankAfterFinishedSentence(prompt)) {
+      errors.push(
+        `${label} has a dangling blank after a finished sentence; place the blank inside a sentence clause`
+      );
+    }
     if (type === "fill_blank" || type === "dropdown") {
       if (!promptHasBlank) {
         errors.push(`${label} prompt must include a clear blank placeholder (e.g. （\u3000） or ___)`);
@@ -758,7 +776,14 @@ export interface ParsedSenseiQuiz {
   questions: QuizQuestion[];
 }
 
-export function validateGeneratedSenseiQuiz(raw: string): {
+export interface ValidateSenseiQuizOptions {
+  recentPrompts?: readonly string[];
+}
+
+export function validateGeneratedSenseiQuiz(
+  raw: string,
+  options?: ValidateSenseiQuizOptions
+): {
   parsed: ParsedSenseiQuiz | null;
   errors: string[];
 } {
@@ -845,6 +870,12 @@ export function validateGeneratedSenseiQuiz(raw: string): {
     );
   }
 
+  const promptList = cappedQuestions.map((q) => q.prompt);
+  errors.push(...findIntraQuizDuplicateErrors(promptList));
+  if (options?.recentPrompts && options.recentPrompts.length > 0) {
+    errors.push(...findCrossQuizDuplicateErrors(promptList, options.recentPrompts));
+  }
+
   if (errors.length > 0) {
     return { parsed: null, errors };
   }
@@ -866,12 +897,24 @@ export function parseGeneratedSenseiQuiz(raw: string): ParsedSenseiQuiz | null {
   return validateGeneratedSenseiQuiz(raw).parsed;
 }
 
-function buildSenseiQuizPrompt(context: SenseiRequestContext, thread: SenseiThread, accountSummary: string): string {
+function buildSenseiQuizPrompt(
+  context: SenseiRequestContext,
+  thread: SenseiThread,
+  accountSummary: string,
+  recentPrompts: readonly string[] = []
+): string {
   const preferredLanguage = detectPreferredSenseiLanguage(thread.messages, context.locale);
   const fallbackLanguage = getLocaleFallbackLanguage(context.locale);
   const summaryBlock = thread.summary
     ? `\n\nSENSEI MEMORY SUMMARY:\n${thread.summary}`
     : "";
+  const recentPromptsBlock =
+    recentPrompts.length > 0
+      ? `\n\nRECENT QUIZ QUESTIONS (DO NOT REPEAT OR PARAPHRASE THESE):\n${recentPrompts
+          .slice(0, 20)
+          .map((p) => `- ${p}`)
+          .join("\n")}`
+      : "";
 
   return `You are Tama generating a standalone Japanese learning quiz for a desktop app.
 
@@ -924,7 +967,7 @@ Rules:
 - Do not include romaji unless the student explicitly requested it.
 - Keep the quiz practical and teach toward one clear pattern or mistake.
 - Keep the chat "reply" short, natural, and inviting.
-${summaryBlock}
+${summaryBlock}${recentPromptsBlock}
 
 CURRENT DATE/TIME:
 ${getCurrentDateTimeBlock(context.locale)}
@@ -936,16 +979,42 @@ CURRENT VIEW CONTEXT:
 ${formatViewContext(context.view)}`;
 }
 
-function buildSenseiQuizRepairPrompt(context: SenseiRequestContext, thread: SenseiThread, accountSummary: string): string {
-  return `${buildSenseiQuizPrompt(context, thread, accountSummary)}
+function buildSenseiQuizRepairPrompt(
+  context: SenseiRequestContext,
+  thread: SenseiThread,
+  accountSummary: string,
+  recentPrompts: readonly string[] = []
+): string {
+  return `${buildSenseiQuizPrompt(context, thread, accountSummary, recentPrompts)}
 
 Repair the invalid quiz draft based on VALIDATION ERRORS:
-- Replace any completed declarative sentence lacking a blank with a proper blank "（\u3000）" at the tested word/particle/conjugation.
-- Remove any occurrence of correctAnswer (or its reading) from inside prompt.
-- Fill in every missing required field (title, instructions, prompt, options, correctAnswer, explanation).
-- Convert answer letters or indexes into the exact option string for correctAnswer and ensure all options are distinct.
+- Replace any completed declarative sentence lacking a blank or any dangling blank after "。" with a proper blank "（\u3000）" inside a sentence clause.
+- Replace any duplicate or near-duplicate question (within this quiz or from recent quizzes) with a genuinely different sentence.
+- Remove any generic placeholder text (e.g. "なにかをしました", "choice A") and any occurrence of correctAnswer (or its reading) from inside prompt.
+- Ensure every multiple_choice/dropdown question has 3-4 distinct options and every required field (title, instructions, prompt, options, correctAnswer, explanation) is filled in.
+- Convert answer letters or indexes into the exact option string for correctAnswer.
 - If options are objects, flatten them into plain strings.
 - Return ONLY valid JSON.`;
+}
+
+async function loadRecentQuizPrompts(maxQuizzes = 5, maxPrompts = 25): Promise<string[]> {
+  try {
+    const quizzes = await getQuizzes();
+    const prompts: string[] = [];
+    for (const quiz of quizzes.slice(0, maxQuizzes)) {
+      for (const question of quiz.questions) {
+        if (question.prompt?.trim()) {
+          prompts.push(question.prompt.trim());
+          if (prompts.length >= maxPrompts) {
+            return prompts;
+          }
+        }
+      }
+    }
+    return prompts;
+  } catch {
+    return [];
+  }
 }
 
 export async function generateSenseiQuiz(
@@ -954,7 +1023,8 @@ export async function generateSenseiQuiz(
   thread: SenseiThread,
   accountSummary: string
 ): Promise<Quiz> {
-  const systemPrompt = buildSenseiQuizPrompt(context, thread, accountSummary);
+  const recentPrompts = await loadRecentQuizPrompts();
+  const systemPrompt = buildSenseiQuizPrompt(context, thread, accountSummary, recentPrompts);
   const userMessage = `Create a standalone quiz for this request:\n${request}`;
   const rawResponse = await sendStructuredMessage(
     [{ id: "sensei-quiz-request", role: "user", content: userMessage, timestamp: new Date().toISOString() }],
@@ -966,7 +1036,7 @@ export async function generateSenseiQuiz(
       subject: "the quiz",
     }
   );
-  let validation = validateGeneratedSenseiQuiz(rawResponse);
+  let validation = validateGeneratedSenseiQuiz(rawResponse, { recentPrompts });
 
   if (!validation.parsed) {
     console.warn("Sensei quiz validation failed; retrying once:", validation.errors.join("; "));
@@ -984,7 +1054,7 @@ export async function generateSenseiQuiz(
           timestamp: new Date().toISOString(),
         },
       ],
-      buildSenseiQuizRepairPrompt(context, thread, accountSummary),
+      buildSenseiQuizRepairPrompt(context, thread, accountSummary, recentPrompts),
       {
         task: "quiz",
         responseSchema: SENSEI_QUIZ_RESPONSE_SCHEMA,
@@ -992,7 +1062,7 @@ export async function generateSenseiQuiz(
         subject: "the quiz",
       }
     );
-    validation = validateGeneratedSenseiQuiz(repairedRawResponse);
+    validation = validateGeneratedSenseiQuiz(repairedRawResponse, { recentPrompts });
 
     if (!validation.parsed) {
       const reasonSummary = validation.errors.slice(0, 3).join("; ");

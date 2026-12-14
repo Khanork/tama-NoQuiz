@@ -26,17 +26,55 @@ vi.mock("@/services/storage", async (importOriginal) => {
 });
 
 function makeValidQuizPayload(overrides?: Partial<{ badAnswerOnFirst: boolean }>) {
-  const questions = Array.from({ length: 5 }, (_, i) => ({
+  const templates = [
+    {
+      prompt: "あした、駅（___）行きます。",
+      promptReading: "あした、えき（___）いきます。",
+      correctAnswer: "に",
+      explanation: "方向を表す助詞は「に」です。",
+      explanationReading: "ほうこうをあらわすじょしは「に」です。",
+    },
+    {
+      prompt: "朝、コーヒー（___）飲みます。",
+      promptReading: "あさ、こーひー（___）のみます。",
+      correctAnswer: "を",
+      explanation: "目的語を表す助詞は「を」です。",
+      explanationReading: "もくてきごをあらわすじょしは「を」です。",
+    },
+    {
+      prompt: "図書館（___）日本語を勉強します。",
+      promptReading: "としょかん（___）にほんごをべんきょうします。",
+      correctAnswer: "で",
+      explanation: "動作の場所を表す助詞は「で」です。",
+      explanationReading: "どうさのばしょをあらわすじょしは「で」です。",
+    },
+    {
+      prompt: "週末、公園（___）桜が咲いています。",
+      promptReading: "しゅうまつ、こうえん（___）さくらがさいています。",
+      correctAnswer: "に",
+      explanation: "存在の場所を表す助詞は「に」です。",
+      explanationReading: "そんざいのばしょをあらわすじょしは「に」です。",
+    },
+    {
+      prompt: "新しいレストラン（___）とても人気です。",
+      promptReading: "あたらしいれすとらん（___）とてもにんきです。",
+      correctAnswer: "が",
+      explanation: "主語を示す助詞は「が」です。",
+      explanationReading: "しゅごをしめすじょしは「が」です。",
+    },
+  ];
+
+  const questions = templates.map((tpl, i) => ({
     id: `q${i + 1}`,
     type: "multiple_choice",
-    prompt: `問題${i + 1}：駅（___）行きます。`,
-    promptReading: `もんだい${i + 1}：えき（___）いきます。`,
+    prompt: tpl.prompt,
+    promptReading: tpl.promptReading,
     options: ["に", "を", "で", "が"],
     optionReadings: ["に", "を", "で", "が"],
-    correctAnswer: overrides?.badAnswerOnFirst && i === 0 ? "NOT_IN_OPTIONS" : "に",
-    correctAnswerReading: "に",
-    explanation: "方向を表す助詞は「に」です。",
-    explanationReading: "ほうこうをあらわすじょしは「に」です。",
+    correctAnswer: overrides?.badAnswerOnFirst && i === 0 ? "NOT_IN_OPTIONS" : tpl.correctAnswer,
+    correctAnswerReading: tpl.correctAnswer,
+    explanation: tpl.explanation,
+    explanationReading: tpl.explanationReading,
   }));
 
   return {

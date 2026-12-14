@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
+import {
+  computePromptStemSimilarity,
+  hasDanglingBlankAfterFinishedSentence,
+} from "@/lib/quiz-quality";
 import { isPlaceholderQuizText, validateGeneratedSenseiQuiz } from "@/services/sensei";
-import { LABELED_QUIZZES_20, toRawQuizJson } from "./fixtures/labeled-quizzes-20";
+import {
+  ALL_LABELED_QUESTIONS_20,
+  LABELED_QUIZZES_20,
+  toRawQuizJson,
+} from "./fixtures/labeled-quizzes-20";
 
 describe("quiz quality — Task 1 placeholder root-cause protection", () => {
   it("detects generic Japanese and English placeholder strings including なにかをしました", () => {
@@ -57,5 +65,144 @@ describe("quiz quality — Task 1 placeholder root-cause protection", () => {
     expect(
       res.errors.some((e) => e.includes("Question #5") && e.includes("placeholder option"))
     ).toBe(true);
+  });
+});
+
+describe("quiz quality — Task 2 deterministic validation on the 20 labeled questions", () => {
+  it("catches Q1.5 dangling blank after finished sentence while accepting valid 2-sentence prompts", () => {
+    const q15 = ALL_LABELED_QUESTIONS_20.find((q) => q.caseId === "Q1.5")!;
+    expect(hasDanglingBlankAfterFinishedSentence(q15.prompt)).toBe(true);
+    expect(
+      hasDanglingBlankAfterFinishedSentence("きのう、デパートへいきました。とても（\u3000）。")
+    ).toBe(false);
+
+    const quiz1Res = validateGeneratedSenseiQuiz(toRawQuizJson(LABELED_QUIZZES_20[0]));
+    expect(quiz1Res.parsed).toBeNull();
+    expect(
+      quiz1Res.errors.some((e) => e.includes("Question #5") && e.includes("dangling blank"))
+    ).toBe(true);
+  });
+
+  it("catches exact duplicate Q2.4=Q2.2 and near-duplicate Q2.5≈Q2.3 inside Quiz 2", () => {
+    const quiz2 = LABELED_QUIZZES_20[1];
+    const q23 = quiz2.questions[2];
+    const q25 = quiz2.questions[4];
+    expect(computePromptStemSimilarity(q23.prompt, q25.prompt)).toBeGreaterThanOrEqual(0.72);
+
+    // Give Quiz 2 a non-placeholder title to isolate duplicate errors
+    const res = validateGeneratedSenseiQuiz(
+      toRawQuizJson({ ...quiz2, title: "N5 過去形の練習" })
+    );
+    expect(res.parsed).toBeNull();
+    expect(res.errors.some((e) => e.includes("Question #4 duplicates Question #2"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("Question #5 is too similar to Question #3"))).toBe(
+      true
+    );
+  });
+
+  it("catches cross-quiz repetition Q3.1=Q2.1 when recent quiz prompts are provided", () => {
+    const quiz2Prompts = LABELED_QUIZZES_20[1].questions.map((q) => q.prompt);
+    const quiz3 = { ...LABELED_QUIZZES_20[2], title: "N5 動詞の練習" };
+
+    const res = validateGeneratedSenseiQuiz(toRawQuizJson(quiz3), {
+      recentPrompts: quiz2Prompts,
+    });
+    expect(res.parsed).toBeNull();
+    expect(
+      res.errors.some((e) => e.includes("Question #1 repeats a question from a recent quiz"))
+    ).toBe(true);
+  });
+
+  it("enforces 3-4 distinct options and rejects duplicate or out-of-range options", () => {
+    const baseQuiz = {
+      reply: "N5のクイズです。",
+      quiz: {
+        title: "N5 助詞と動詞の練習",
+        instructions: "最も自然な選択肢を選んでください。",
+        questions: [
+          {
+            id: "q1",
+            type: "multiple_choice",
+            prompt: "きのう、デパートへ（\u3000）。",
+            options: ["いきます", "いきました"], // too few (< 3)
+            correctAnswer: "いきました",
+            explanation: "きのうは過去形です。",
+          },
+          {
+            id: "q2",
+            type: "multiple_choice",
+            prompt: "わたしは毎日、日本語を（\u3000）。",
+            options: ["べんきょうします", "べんきょうしました", "べんきょうしますね", "べんきょうしません", "べんきょうしたい"], // too many (> 4)
+            correctAnswer: "べんきょうします",
+            explanation: "毎日の習慣です。",
+          },
+          {
+            id: "q3",
+            type: "multiple_choice",
+            prompt: "きのう、コーヒーを（\u3000）。",
+            options: ["飲みます", "飲みました", "飲みました "], // normalized duplicate
+            correctAnswer: "飲みました",
+            explanation: "過去形です。",
+          },
+          {
+            id: "q4",
+            type: "multiple_choice",
+            prompt: "あした、友だちと海へ（\u3000）。",
+            options: ["行きます", "行きました", "行かなかった"],
+            correctAnswer: "行きます",
+            explanation: "未来の予定です。",
+          },
+          {
+            id: "q5",
+            type: "multiple_choice",
+            prompt: "図書館で本を（\u3000）はいけません。",
+            options: ["食べて", "読んで", "借りて"],
+            correctAnswer: "食べて",
+            explanation: "禁止の表現です。",
+          },
+        ],
+      },
+    };
+
+    const res = validateGeneratedSenseiQuiz(JSON.stringify(baseQuiz));
+    expect(res.parsed).toBeNull();
+    expect(res.errors.some((e) => e.includes("Question #1") && e.includes("at least 3"))).toBe(
+      true
+    );
+    expect(res.errors.some((e) => e.includes("Question #2") && e.includes("at most 4"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("Question #3") && e.includes("duplicate options"))).toBe(
+      true
+    );
+  });
+
+  it("produces zero false positives on a clean 5-question quiz assembled from user-labeled OK items", () => {
+    const okIds = ["Q1.1", "Q1.4", "Q2.1", "Q2.2", "Q3.5"];
+    const okQuestions = okIds.map((id, idx) => {
+      const q = ALL_LABELED_QUESTIONS_20.find((item) => item.caseId === id)!;
+      return {
+        id: `q${idx + 1}`,
+        type: "multiple_choice",
+        prompt: q.prompt,
+        promptReading: q.promptReading ?? "",
+        options: q.options,
+        optionReadings: q.optionReadings,
+        correctAnswer: q.correctAnswer,
+        explanation: q.explanation,
+      };
+    });
+
+    const res = validateGeneratedSenseiQuiz(
+      JSON.stringify({
+        reply: "N5の過去形と習慣のクイズです。",
+        quiz: {
+          title: "N5 過去形と習慣の練習",
+          instructions: "次の問題に答えてください。",
+          questions: okQuestions,
+        },
+      })
+    );
+
+    expect(res.errors).toEqual([]);
+    expect(res.parsed?.questions).toHaveLength(5);
   });
 });
