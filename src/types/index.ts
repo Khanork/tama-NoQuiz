@@ -3,8 +3,6 @@ export type AppScreen =
   | "home"
   | "scenario-select"
   | "conversation"
-  | "quizzes"
-  | "quiz"
   | "flashcards"
   | "history"
   | "stats"
@@ -57,61 +55,13 @@ export interface UserProfile {
   voicevox_speaker_name?: string;
 }
 
-// Quiz
-export type QuizQuestionType = "multiple_choice" | "fill_blank" | "dropdown";
-
-export interface QuizQuestion {
-  id: string;
-  prompt: string;
-  promptReading?: string;
-  type: QuizQuestionType;
-  options?: string[];
-  optionReadings?: string[];
-  correctAnswer: string;
-  correctAnswerReading?: string;
-  explanation: string;
-  explanationReading?: string;
-}
-
-export interface QuizAttemptQuestionResult {
-  questionId: string;
-  prompt: string;
-  userAnswer: string;
-  correctAnswer: string;
-  isCorrect: boolean;
-  explanation: string;
-}
-
-export interface QuizAttempt {
-  id: string;
-  quizId: string;
-  completedAt: string;
-  answers: Record<string, string>;
-  correctCount: number;
-  totalCount: number;
-  results: QuizAttemptQuestionResult[];
-}
-
-export interface Quiz {
-  id: string;
-  title: string;
-  titleReading?: string;
-  instructions: string;
-  instructionsReading?: string;
-  createdAt: string;
-  updatedAt: string;
-  source: "sensei";
-  sourcePrompt: string;
-  introMessage?: string;
-  questions: QuizQuestion[];
-  latestAttempt?: QuizAttempt;
-}
-
-export interface MessageAction {
-  type: "open_quiz";
-  quizId: string;
-  label: string;
+// Legacy optional message action preserved for backward compatibility when
+// reading older Sensei threads or backups created before quiz removal.
+export interface LegacyMessageAction {
+  type: string;
+  label?: string;
   title?: string;
+  [key: string]: unknown;
 }
 
 export interface Message {
@@ -119,7 +69,7 @@ export interface Message {
   role: "user" | "assistant";
   content: string;
   timestamp: string;
-  action?: MessageAction;
+  action?: LegacyMessageAction;
 }
 
 // Scenario for conversation practice
@@ -302,7 +252,7 @@ export type ReasoningPreference =
 
 export type LLMProviderType = "anthropic" | "openrouter" | "local";
 
-export type LLMTask = "chat" | "feedback" | "quiz" | "sensei";
+export type LLMTask = "chat" | "feedback" | "sensei";
 
 export interface TaskModelOverride {
   provider: LLMProviderType;
@@ -345,6 +295,7 @@ export interface AccountBundleV1 {
   vocabulary: VocabItem[];
   ongoingChats: OngoingChat[];
   customScenarios: Scenario[];
+  /** Legacy field tolerated on restore from older backups; never exported. */
   quizzes?: unknown[];
   preferences: AccountPreferences;
   sensei?: SenseiThread;
@@ -460,20 +411,6 @@ export type SenseiViewContext =
       summary: string;
       inputMode: "text" | "voice";
       recentMessages: Message[];
-    }
-  | {
-      kind: "quiz-review";
-      screen: "quiz";
-      quizId: string;
-      title: string;
-      instructions: string;
-      questionCount: number;
-      completed: boolean;
-      latestScore?: {
-        correctCount: number;
-        totalCount: number;
-        completedAt: string;
-      };
     }
   | {
       kind: "flashcard-review";

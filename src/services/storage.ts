@@ -4,7 +4,6 @@ import type {
   AccountBundleV1,
   FlashcardReviewSession,
   OngoingChat,
-  Quiz,
   Scenario,
   ShadowScript,
   SenseiThread,
@@ -348,7 +347,6 @@ export interface SenseiAccountSummaryData {
     title: string;
     title_ja: string;
   }>;
-  recentQuizzes: Quiz[];
 }
 
 interface CountRow {
@@ -388,7 +386,6 @@ export async function getSenseiAccountSummaryData(): Promise<SenseiAccountSummar
     recentSessionRows,
     activeChatRows,
     customScenarioRows,
-    recentQuizRows,
   ] = await Promise.all([
     d.select<CountRow[]>("SELECT COUNT(*) AS count FROM sessions"),
     d.select<CountRow[]>("SELECT COUNT(*) AS count FROM vocab_items"),
@@ -400,9 +397,6 @@ export async function getSenseiAccountSummaryData(): Promise<SenseiAccountSummar
       "SELECT name, persona, last_active_at FROM ongoing_chats ORDER BY last_active_at DESC LIMIT 3"
     ),
     d.select<CustomScenarioSummaryRow[]>("SELECT title, title_ja FROM custom_scenarios LIMIT 5"),
-    d.select<QuizRow[]>(
-      "SELECT * FROM quizzes ORDER BY datetime(updated_at) DESC, datetime(created_at) DESC LIMIT 5"
-    ),
   ]);
 
   const recentSessions = recentSessionRows.map((row) => {
@@ -431,7 +425,6 @@ export async function getSenseiAccountSummaryData(): Promise<SenseiAccountSummar
     recentSessions,
     activeChats,
     customScenarios: customScenarioRows,
-    recentQuizzes: recentQuizRows.map(rowToQuiz),
   };
 }
 
@@ -513,60 +506,6 @@ export async function saveStudyPlan(plan: StudyPlan): Promise<void> {
      VALUES ($1, $2, $3, $4)`,
     [plan.id, plan.date, plan.generatedAt, JSON.stringify(plan)]
   );
-}
-
-// ── Quizzes ────────────────────────────────────────────────────────
-
-interface QuizRow {
-  id: string;
-  created_at: string;
-  updated_at: string;
-  quiz_json: string;
-}
-
-function rowToQuiz(row: QuizRow): Quiz {
-  const parsed = JSON.parse(row.quiz_json) as Quiz;
-  return {
-    ...parsed,
-    id: row.id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-export async function getQuiz(id: string): Promise<Quiz | null> {
-  const d = await getDb();
-  const rows = await d.select<QuizRow[]>("SELECT * FROM quizzes WHERE id = $1", [id]);
-  return rows.length > 0 ? rowToQuiz(rows[0]) : null;
-}
-
-export async function getQuizzes(): Promise<Quiz[]> {
-  const d = await getDb();
-  const rows = await d.select<QuizRow[]>(
-    "SELECT * FROM quizzes ORDER BY datetime(updated_at) DESC, datetime(created_at) DESC"
-  );
-  return rows.map(rowToQuiz);
-}
-
-export async function saveQuiz(quiz: Quiz): Promise<void> {
-  const d = await getDb();
-  await d.execute(
-    `INSERT OR REPLACE INTO quizzes (id, created_at, updated_at, quiz_json)
-     VALUES ($1, $2, $3, $4)`,
-    [quiz.id, quiz.createdAt, quiz.updatedAt, JSON.stringify(quiz)]
-  );
-}
-
-export async function deleteQuiz(id: string): Promise<boolean> {
-  const d = await getDb();
-  const result = await d.execute("DELETE FROM quizzes WHERE id = $1", [id]);
-  return (result.rowsAffected ?? 0) > 0;
-}
-
-export async function deleteAllQuizzes(): Promise<number> {
-  const d = await getDb();
-  const result = await d.execute("DELETE FROM quizzes");
-  return result.rowsAffected ?? 0;
 }
 
 // ── Custom Scenarios ────────────────────────────────────────────────
