@@ -1,0 +1,960 @@
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use flate2::read::GzDecoder;
+use lindera::dictionary::load_dictionary;
+use lindera::mode::Mode;
+use lindera::segmenter::Segmenter;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+const JMDICT_RESOURCE_REL_PATH: &str = "resources/jmdict-eng-common.json.gz";
+const DEFAULT_LOOKUP_LIMIT: usize = 10;
+const MAX_LOOKUP_LIMIT: usize = 50;
+
+pub const EDRDG_ATTRIBUTION: &str =
+    "Dictionary data derived from JMdict (Electronic Dictionary Research and Development Group, EDRDG) via jmdict-simplified, licensed under CC BY-SA 4.0.";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RubySegment {
+    pub text: String,
+    pub reading: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JapaneseToken {
+    pub surface: String,
+    pub base_form: String,
+    pub reading: Option<String>,
+    pub pos: String,
+    pub pos_detail: String,
+    pub is_japanese: bool,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub ruby_segments: Vec<RubySegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JapaneseAnalysis {
+    pub text: String,
+    pub hiragana: String,
+    pub tokens: Vec<JapaneseToken>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DictionaryExample {
+    pub japanese: String,
+    pub translation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DictionarySense {
+    pub pos: Vec<String>,
+    pub glosses: Vec<String>,
+    pub misc: Vec<String>,
+    #[serde(default)]
+    pub examples: Vec<DictionaryExample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DictionaryEntry {
+    pub id: String,
+    pub kanji: Vec<String>,
+    pub readings: Vec<String>,
+    pub common: bool,
+    pub senses: Vec<DictionarySense>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DictionaryMetadata {
+    pub source_id: String,
+    pub display_name: String,
+    pub version: String,
+    pub dict_date: String,
+    pub entry_count: usize,
+    pub license: String,
+    pub attribution: String,
+}
+
+/// Pluggable dictionary backend abstraction so Tama can switch between
+/// `jmdict-eng-common`, full JMdict, or Jitendex without changing UI callers.
+pub trait DictionaryBackend: Send + Sync {
+    fn metadata(&self) -> DictionaryMetadata;
+    fn lookup(
+        &self,
+        query: &str,
+        reading_hint: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DictionaryEntry>, String>;
+}
+
+// ── Character & Kana Helpers ────────────────────────────────────────────────
+
+fn is_kanji(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3005..=0x3007
+    )
+}
+
+fn is_hiragana(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x309F)
+}
+
+fn is_katakana(c: char) -> bool {
+    matches!(c as u32, 0x30A0..=0x30FF)
+}
+
+fn is_kana(c: char) -> bool {
+    is_hiragana(c) || is_katakana(c)
+}
+
+pub fn contains_kanji(s: &str) -> bool {
+    s.chars().any(is_kanji)
+}
+
+pub fn contains_japanese_script(s: &str) -> bool {
+    s.chars().any(|c| is_kanji(c) || is_kana(c))
+}
+
+pub fn katakana_to_hiragana(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            let code = c as u32;
+            if (0x30A1..=0x30F6).contains(&code) {
+                char::from_u32(code - 0x60).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Aligns a kanji-bearing token surface with its hiragana reading so okurigana
+/// and surrounding kana do not receive redundant furigana (e.g. `食べ` + `たべ`
+/// -> `食(た)` + `べ`; `申し込み` + `もうしこみ` -> `申(もう)` + `し` + `込(こ)` + `み`).
+pub fn build_ruby_segments(surface: &str, reading_hiragana: Option<&str>) -> Vec<RubySegment> {
+    if surface.is_empty() {
+        return Vec::new();
+    }
+
+    let Some(reading) = reading_hiragana.map(str::trim).filter(|r| !r.is_empty()) else {
+        return vec![RubySegment {
+            text: surface.to_string(),
+            reading: None,
+        }];
+    };
+
+    if !contains_kanji(surface) {
+        return vec![RubySegment {
+            text: surface.to_string(),
+            reading: None,
+        }];
+    }
+
+    let surf_chars: Vec<char> = surface.chars().collect();
+    let surf_hira: Vec<char> = katakana_to_hiragana(surface).chars().collect();
+    let read_chars: Vec<char> = katakana_to_hiragana(reading).chars().collect();
+
+    // Trim matching leading kana
+    let mut prefix_len = 0usize;
+    while prefix_len < surf_chars.len()
+        && prefix_len < read_chars.len()
+        && !is_kanji(surf_chars[prefix_len])
+        && surf_hira[prefix_len] == read_chars[prefix_len]
+    {
+        prefix_len += 1;
+    }
+
+    // Trim matching trailing kana
+    let mut suffix_len = 0usize;
+    while suffix_len < (surf_chars.len() - prefix_len)
+        && suffix_len < (read_chars.len() - prefix_len)
+    {
+        let s_idx = surf_chars.len() - 1 - suffix_len;
+        let r_idx = read_chars.len() - 1 - suffix_len;
+        if !is_kanji(surf_chars[s_idx]) && surf_hira[s_idx] == read_chars[r_idx] {
+            suffix_len += 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut segments = Vec::new();
+    if prefix_len > 0 {
+        segments.push(RubySegment {
+            text: surf_chars[..prefix_len].iter().collect(),
+            reading: None,
+        });
+    }
+
+    let mid_surf = &surf_chars[prefix_len..surf_chars.len() - suffix_len];
+    let mid_read = &read_chars[prefix_len..read_chars.len() - suffix_len];
+
+    if !mid_surf.is_empty() {
+        align_middle_ruby(mid_surf, mid_read, &mut segments);
+    }
+
+    if suffix_len > 0 {
+        segments.push(RubySegment {
+            text: surf_chars[surf_chars.len() - suffix_len..].iter().collect(),
+            reading: None,
+        });
+    }
+
+    segments
+}
+
+fn align_middle_ruby(mid_surf: &[char], mid_read: &[char], out: &mut Vec<RubySegment>) {
+    // Split middle into alternating runs of kanji vs non-kanji
+    let mut runs: Vec<(bool, String)> = Vec::new();
+    for &c in mid_surf {
+        let k = is_kanji(c);
+        if let Some(last) = runs.last_mut() {
+            if last.0 == k {
+                last.1.push(c);
+                continue;
+            }
+        }
+        runs.push((k, c.to_string()));
+    }
+
+    if runs.len() == 1 {
+        let text: String = mid_surf.iter().collect();
+        let reading: String = mid_read.iter().collect();
+        out.push(RubySegment {
+            text,
+            reading: if reading.is_empty() { None } else { Some(reading) },
+        });
+        return;
+    }
+
+    // Attempt clean anchor alignment on internal kana runs (e.g. 取り消す -> 取|り|消|す).
+    // If any anchor cannot be matched cleanly without empty kanji readings, fall back to
+    // annotating the whole middle span.
+    let mut tentative = Vec::new();
+    let mut r_pos = 0usize;
+    let mut ok = true;
+
+    let mut idx = 0usize;
+    while idx < runs.len() {
+        let (is_k, ref text) = runs[idx];
+        if !is_k {
+            let anchor: Vec<char> = katakana_to_hiragana(text).chars().collect();
+            if r_pos + anchor.len() <= mid_read.len()
+                && mid_read[r_pos..r_pos + anchor.len()] == anchor[..]
+            {
+                tentative.push(RubySegment {
+                    text: text.clone(),
+                    reading: None,
+                });
+                r_pos += anchor.len();
+                idx += 1;
+                continue;
+            }
+            ok = false;
+            break;
+        }
+
+        // Kanji run: check if followed by a kana anchor
+        if let Some((false, next_kana)) = runs.get(idx + 1) {
+            let anchor: Vec<char> = katakana_to_hiragana(next_kana).chars().collect();
+            // Find earliest anchor occurrence leaving >= 1 kana char for this kanji run
+            let search_start = r_pos + 1;
+            let mut found = None;
+            if search_start + anchor.len() <= mid_read.len() {
+                for pos in search_start..=mid_read.len() - anchor.len() {
+                    if mid_read[pos..pos + anchor.len()] == anchor[..] {
+                        found = Some(pos);
+                        break;
+                    }
+                }
+            }
+            if let Some(anchor_pos) = found {
+                let k_read: String = mid_read[r_pos..anchor_pos].iter().collect();
+                tentative.push(RubySegment {
+                    text: text.clone(),
+                    reading: Some(k_read),
+                });
+                tentative.push(RubySegment {
+                    text: next_kana.clone(),
+                    reading: None,
+                });
+                r_pos = anchor_pos + anchor.len();
+                idx += 2;
+                continue;
+            }
+            ok = false;
+            break;
+        } else {
+            // Trailing kanji run consumes the remainder of mid_read
+            let k_read: String = mid_read[r_pos..].iter().collect();
+            if k_read.is_empty() {
+                ok = false;
+                break;
+            }
+            tentative.push(RubySegment {
+                text: text.clone(),
+                reading: Some(k_read),
+            });
+            r_pos = mid_read.len();
+            idx += 1;
+        }
+    }
+
+    if ok && r_pos == mid_read.len() {
+        out.extend(tentative);
+    } else {
+        let text: String = mid_surf.iter().collect();
+        let reading: String = mid_read.iter().collect();
+        out.push(RubySegment {
+            text,
+            reading: if reading.is_empty() { None } else { Some(reading) },
+        });
+    }
+}
+
+// ── Lindera IPADIC Morphological Analyzer ───────────────────────────────────
+
+static LINDERA_SEGMENTER: OnceLock<Result<Segmenter, String>> = OnceLock::new();
+
+fn get_segmenter() -> Result<&'static Segmenter, String> {
+    let result = LINDERA_SEGMENTER.get_or_init(|| {
+        let dictionary = load_dictionary("embedded://ipadic")
+            .map_err(|e| format!("Failed to load embedded IPADIC dictionary: {e}"))?;
+        Ok(Segmenter::new(Mode::Normal, dictionary, None))
+    });
+
+    match result {
+        Ok(seg) => Ok(seg),
+        Err(msg) => Err(msg.clone()),
+    }
+}
+
+pub fn analyze_japanese(text: &str) -> Result<JapaneseAnalysis, String> {
+    if text.is_empty() {
+        return Ok(JapaneseAnalysis {
+            text: String::new(),
+            hiragana: String::new(),
+            tokens: Vec::new(),
+        });
+    }
+
+    let segmenter = get_segmenter()?;
+    let mut raw_tokens = segmenter
+        .segment(Cow::Borrowed(text))
+        .map_err(|e| format!("Morphological analysis failed: {e}"))?;
+
+    let mut tokens = Vec::with_capacity(raw_tokens.len());
+    let mut hiragana = String::with_capacity(text.len());
+
+    for raw in raw_tokens.iter_mut() {
+        let surface = raw.surface.as_ref().to_string();
+        let byte_start = raw.byte_start;
+        let byte_end = raw.byte_end;
+        let details = raw.details();
+
+        let pos = details
+            .first()
+            .copied()
+            .filter(|s| !s.is_empty() && *s != "*")
+            .unwrap_or("UNKNOWN")
+            .to_string();
+        let pos_detail = details
+            .get(1)
+            .copied()
+            .filter(|s| !s.is_empty() && *s != "*")
+            .unwrap_or("")
+            .to_string();
+        let base_form = details
+            .get(6)
+            .copied()
+            .filter(|s| !s.is_empty() && *s != "*")
+            .unwrap_or(surface.as_str())
+            .to_string();
+
+        let is_japanese = contains_japanese_script(&surface);
+        let reading = if !is_japanese {
+            // Crucial invariant: never fabricate furigana/kana readings for Latin letters,
+            // digits (e.g. "N5"), punctuation, or symbols.
+            None
+        } else {
+            let ipadic_reading = details
+                .get(7)
+                .copied()
+                .filter(|s| !s.is_empty() && *s != "*");
+            match ipadic_reading {
+                Some(r) => Some(katakana_to_hiragana(r)),
+                None if !contains_kanji(&surface) => Some(katakana_to_hiragana(&surface)),
+                None => None,
+            }
+        };
+
+        if let Some(ref r) = reading {
+            hiragana.push_str(r);
+        } else {
+            hiragana.push_str(&surface);
+        }
+
+        let ruby_segments = build_ruby_segments(&surface, reading.as_deref());
+
+        tokens.push(JapaneseToken {
+            surface,
+            base_form,
+            reading,
+            pos,
+            pos_detail,
+            is_japanese,
+            byte_start,
+            byte_end,
+            ruby_segments,
+        });
+    }
+
+    Ok(JapaneseAnalysis {
+        text: text.to_string(),
+        hiragana,
+        tokens,
+    })
+}
+
+pub fn to_hiragana(text: &str) -> Result<String, String> {
+    Ok(analyze_japanese(text)?.hiragana)
+}
+
+// ── JMdict-eng-common Dictionary Backend ────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct CompactJmdictSense {
+    #[serde(default)]
+    p: Vec<String>,
+    #[serde(default)]
+    g: Vec<String>,
+    #[serde(default)]
+    m: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactJmdictWord {
+    i: String,
+    #[serde(default)]
+    k: Vec<String>,
+    #[serde(default)]
+    r: Vec<String>,
+    #[serde(default)]
+    c: bool,
+    #[serde(default)]
+    s: Vec<CompactJmdictSense>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactJmdictFile {
+    source: String,
+    version: String,
+    #[serde(rename = "dictDate")]
+    dict_date: String,
+    words: Vec<CompactJmdictWord>,
+}
+
+pub struct JmdictCommonBackend {
+    meta: DictionaryMetadata,
+    entries: Vec<DictionaryEntry>,
+    kanji_index: HashMap<String, Vec<usize>>,
+    reading_index: HashMap<String, Vec<usize>>,
+}
+
+impl JmdictCommonBackend {
+    pub fn load_from_gz_path(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| {
+            format!(
+                "Failed to open JMdict resource at {}: {e}",
+                path.display()
+            )
+        })?;
+        let decoder = GzDecoder::new(BufReader::new(file));
+        let parsed: CompactJmdictFile = serde_json::from_reader(decoder).map_err(|e| {
+            format!(
+                "Failed to parse JMdict resource at {}: {e}",
+                path.display()
+            )
+        })?;
+
+        let mut entries = Vec::with_capacity(parsed.words.len());
+        let mut kanji_index: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut reading_index: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for word in parsed.words {
+            let idx = entries.len();
+            for k in &word.k {
+                kanji_index.entry(k.clone()).or_default().push(idx);
+            }
+            for r in &word.r {
+                let norm = katakana_to_hiragana(r);
+                let bucket = reading_index.entry(norm).or_default();
+                if !bucket.contains(&idx) {
+                    bucket.push(idx);
+                }
+            }
+            entries.push(DictionaryEntry {
+                id: word.i,
+                kanji: word.k,
+                readings: word.r,
+                common: word.c,
+                senses: word
+                    .s
+                    .into_iter()
+                    .map(|s| DictionarySense {
+                        pos: s.p,
+                        glosses: s.g,
+                        misc: s.m,
+                        examples: Vec::new(),
+                    })
+                    .collect(),
+                source: parsed.source.clone(),
+            });
+        }
+
+        let meta = DictionaryMetadata {
+            source_id: parsed.source,
+            display_name: "JMdict Common (English)".to_string(),
+            version: parsed.version,
+            dict_date: parsed.dict_date,
+            entry_count: entries.len(),
+            license: "CC BY-SA 4.0".to_string(),
+            attribution: EDRDG_ATTRIBUTION.to_string(),
+        };
+
+        Ok(Self {
+            meta,
+            entries,
+            kanji_index,
+            reading_index,
+        })
+    }
+
+    fn collect_exact_matches(&self, term: &str) -> Vec<usize> {
+        let mut indices = Vec::new();
+        let mut seen = HashSet::new();
+
+        if let Some(list) = self.kanji_index.get(term) {
+            for &idx in list {
+                if seen.insert(idx) {
+                    indices.push(idx);
+                }
+            }
+        }
+
+        let hira = katakana_to_hiragana(term);
+        if let Some(list) = self.reading_index.get(&hira) {
+            for &idx in list {
+                if seen.insert(idx) {
+                    indices.push(idx);
+                }
+            }
+        }
+
+        indices
+    }
+}
+
+impl DictionaryBackend for JmdictCommonBackend {
+    fn metadata(&self) -> DictionaryMetadata {
+        self.meta.clone()
+    }
+
+    fn lookup(
+        &self,
+        query: &str,
+        reading_hint: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DictionaryEntry>, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let cap = limit.clamp(1, MAX_LOOKUP_LIMIT);
+        let norm_hint = reading_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(katakana_to_hiragana);
+
+        let mut candidate_indices: Vec<(usize, u8)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        // Priority tier 0: exact surface match
+        for idx in self.collect_exact_matches(trimmed) {
+            if seen.insert(idx) {
+                candidate_indices.push((idx, 0));
+            }
+        }
+
+        // Priority tier 1: morphological base_form / lemma fallback (e.g. 食べました -> 食べる)
+        if candidate_indices.is_empty() {
+            if let Ok(analysis) = analyze_japanese(trimmed) {
+                for token in analysis.tokens {
+                    if !token.is_japanese {
+                        continue;
+                    }
+                    if matches!(token.pos.as_str(), "助詞" | "助動詞" | "記号") {
+                        continue;
+                    }
+                    for candidate_term in [&token.base_form, &token.surface] {
+                        for idx in self.collect_exact_matches(candidate_term) {
+                            if seen.insert(idx) {
+                                candidate_indices.push((idx, 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rank by: (1) tier (exact before lemma), (2) reading hint match,
+        // (3) primary headword match, (4) common flag, (5) original index order.
+        let trimmed_hira = katakana_to_hiragana(trimmed);
+        candidate_indices.sort_by_key(|&(idx, tier)| {
+            let entry = &self.entries[idx];
+            let hint_miss = match &norm_hint {
+                Some(hint) => !entry
+                    .readings
+                    .iter()
+                    .any(|r| katakana_to_hiragana(r) == *hint),
+                None => false,
+            };
+            let primary_headword_miss = !(entry.kanji.first().map(String::as_str) == Some(trimmed)
+                || entry
+                    .readings
+                    .first()
+                    .map(|r| katakana_to_hiragana(r) == trimmed_hira)
+                    .unwrap_or(false));
+            (tier, hint_miss, primary_headword_miss, !entry.common, idx)
+        });
+
+        Ok(candidate_indices
+            .into_iter()
+            .take(cap)
+            .map(|(idx, _)| self.entries[idx].clone())
+            .collect())
+    }
+}
+
+// ── Resource Resolution & Singleton Registry ────────────────────────────────
+
+fn jmdict_resource_candidates(primary: &Path, current_exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = vec![primary.to_path_buf()];
+
+    if let Some(exe_dir) = current_exe.and_then(|exe| exe.parent()) {
+        candidates.push(exe_dir.join(JMDICT_RESOURCE_REL_PATH));
+        candidates.push(exe_dir.join("build").join(JMDICT_RESOURCE_REL_PATH));
+
+        // Walk up to 4 ancestors from exe_dir (covers `src-tauri/target/<profile>/`
+        // and `src-tauri/target/<triple>/<profile>/`) without hardcoding dev paths.
+        for ancestor in exe_dir.ancestors().skip(1).take(4) {
+            candidates.push(ancestor.join(JMDICT_RESOURCE_REL_PATH));
+        }
+    }
+
+    candidates
+}
+
+fn resolve_jmdict_resource_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let primary = app
+        .path()
+        .resolve(
+            JMDICT_RESOURCE_REL_PATH,
+            tauri::path::BaseDirectory::Resource,
+        )
+        .map_err(|e| format!("Failed to resolve JMdict resource path: {e}"))?;
+
+    let current_exe = std::env::current_exe().ok();
+    let candidates = jmdict_resource_candidates(&primary, current_exe.as_deref());
+
+    if let Some(found) = candidates.into_iter().find(|path| path.exists()) {
+        return Ok(found);
+    }
+
+    Err(format!(
+        "JMdict dictionary resource not found at {}",
+        primary.display()
+    ))
+}
+
+static DICTIONARY_BACKEND: OnceLock<Result<Arc<dyn DictionaryBackend>, String>> = OnceLock::new();
+
+fn get_dictionary_backend(app: &AppHandle) -> Result<Arc<dyn DictionaryBackend>, String> {
+    let result = DICTIONARY_BACKEND.get_or_init(|| {
+        let path = resolve_jmdict_resource_path(app)?;
+        let backend = JmdictCommonBackend::load_from_gz_path(&path)?;
+        Ok(Arc::new(backend) as Arc<dyn DictionaryBackend>)
+    });
+
+    match result {
+        Ok(backend) => Ok(Arc::clone(backend)),
+        Err(msg) => Err(msg.clone()),
+    }
+}
+
+// ── Tauri Commands ──────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn analyze_japanese_text(text: String) -> Result<JapaneseAnalysis, String> {
+    tokio::task::spawn_blocking(move || analyze_japanese(&text))
+        .await
+        .map_err(|e| format!("Japanese analysis task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn japanese_to_hiragana(text: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || to_hiragana(&text))
+        .await
+        .map_err(|e| format!("Hiragana conversion task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lookup_japanese_dictionary(
+    app: AppHandle,
+    query: String,
+    reading_hint: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<DictionaryEntry>, String> {
+    let cap = limit.unwrap_or(DEFAULT_LOOKUP_LIMIT);
+    tokio::task::spawn_blocking(move || {
+        let backend = get_dictionary_backend(&app)?;
+        backend.lookup(&query, reading_hint.as_deref(), cap)
+    })
+    .await
+    .map_err(|e| format!("Dictionary lookup task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_dictionary_metadata(app: AppHandle) -> Result<DictionaryMetadata, String> {
+    tokio::task::spawn_blocking(move || {
+        let backend = get_dictionary_backend(&app)?;
+        Ok(backend.metadata())
+    })
+    .await
+    .map_err(|e| format!("Dictionary metadata task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundled_jmdict_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(JMDICT_RESOURCE_REL_PATH)
+    }
+
+    #[test]
+    fn non_japanese_tokens_preserve_surface_without_fabricated_furigana() {
+        let analysis = analyze_japanese("N5レベルの練習！AIと100%会話").expect("analyze");
+        assert_eq!(analysis.hiragana, "N5れべるのれんしゅう！AIと100%かいわ");
+
+        // No Latin/digit/symbol token should ever have a reading or ruby reading
+        for tok in &analysis.tokens {
+            if !tok.is_japanese {
+                assert!(
+                    tok.reading.is_none(),
+                    "Non-Japanese token '{}' should not get a reading (got {:?})",
+                    tok.surface,
+                    tok.reading
+                );
+                for seg in &tok.ruby_segments {
+                    assert!(
+                        seg.reading.is_none(),
+                        "Non-Japanese ruby segment '{}' should not get furigana",
+                        seg.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ruby_segments_align_okurigana_and_prefixes_cleanly() {
+        assert_eq!(
+            build_ruby_segments("食べ", Some("たべ")),
+            vec![
+                RubySegment {
+                    text: "食".to_string(),
+                    reading: Some("た".to_string()),
+                },
+                RubySegment {
+                    text: "べ".to_string(),
+                    reading: None,
+                },
+            ]
+        );
+        assert_eq!(
+            build_ruby_segments("お父さん", Some("おとうさん")),
+            vec![
+                RubySegment {
+                    text: "お".to_string(),
+                    reading: None,
+                },
+                RubySegment {
+                    text: "父".to_string(),
+                    reading: Some("とう".to_string()),
+                },
+                RubySegment {
+                    text: "さん".to_string(),
+                    reading: None,
+                },
+            ]
+        );
+        assert_eq!(
+            build_ruby_segments("申し込み", Some("もうしこみ")),
+            vec![
+                RubySegment {
+                    text: "申".to_string(),
+                    reading: Some("もう".to_string()),
+                },
+                RubySegment {
+                    text: "し".to_string(),
+                    reading: None,
+                },
+                RubySegment {
+                    text: "込".to_string(),
+                    reading: Some("こ".to_string()),
+                },
+                RubySegment {
+                    text: "み".to_string(),
+                    reading: None,
+                },
+            ]
+        );
+        // Pure kana gets no furigana
+        assert_eq!(
+            build_ruby_segments("コーヒー", Some("こーひー")),
+            vec![RubySegment {
+                text: "コーヒー".to_string(),
+                reading: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn evaluates_thirty_tricky_japanese_readings_with_ipadic() {
+        // (surface, acceptable_readings) — tested standalone so we observe honest IPADIC behavior.
+        let tricky_cases: &[(&str, &[&str])] = &[
+            ("今日", &["きょう"]),
+            ("日本", &["にほん", "にっぽん"]),
+            ("明日", &["あした", "あす"]),
+            ("行った", &["いった"]),
+            ("一人", &["ひとり"]),
+            ("二人", &["ふたり"]),
+            ("大人", &["おとな"]),
+            ("上手", &["じょうず"]),
+            ("下手", &["へた"]),
+            ("二十歳", &["はたち"]),
+            ("昨日", &["きのう"]),
+            ("今年", &["ことし"]),
+            ("今朝", &["けさ"]),
+            ("お父さん", &["おとうさん"]),
+            ("お母さん", &["おかあさん"]),
+            ("八百屋", &["やおや"]),
+            ("果物", &["くだもの"]),
+            ("時計", &["とけい"]),
+            ("眼鏡", &["めがね"]),
+            ("お土産", &["おみやげ"]),
+            ("梅雨", &["つゆ"]),
+            ("七夕", &["たなばた"]),
+            ("紅葉", &["もみじ", "こうよう"]),
+            ("相撲", &["すもう"]),
+            ("為替", &["かわせ"]),
+            ("人気", &["にんき"]),
+            ("市場", &["いちば", "しじょう"]),
+            ("一日", &["いちにち", "ついたち"]),
+            ("二日", &["ふつか"]),
+            ("十日", &["とおか"]),
+            ("学校へ行った", &["がっこうへいった"]),
+            ("日本語が上手ですね", &["にほんごがじょうずですね"]),
+        ];
+
+        let mut exact_hits = 0usize;
+        for &(input, expected) in tricky_cases {
+            let got = to_hiragana(input).expect("analyze tricky word");
+            let matched = expected.contains(&got.as_str());
+            if matched {
+                exact_hits += 1;
+            }
+            println!(
+                "[IPADIC] {:<14} => {:<18} (expected {:?}) {}",
+                input,
+                got,
+                expected,
+                if matched { "OK" } else { "MISMATCH" }
+            );
+        }
+
+        // Sanity assertion: IPADIC must read the vast majority of common tricky words right.
+        assert!(
+            exact_hits >= 25,
+            "Expected at least 25/32 tricky readings to match, got {exact_hits}"
+        );
+    }
+
+    #[test]
+    fn jmdict_common_backend_loads_and_supports_trait_lookup_and_lemmatization() {
+        let path = bundled_jmdict_path();
+        let backend = JmdictCommonBackend::load_from_gz_path(&path)
+            .expect("bundled jmdict-eng-common.json.gz should load");
+        let dyn_backend: &dyn DictionaryBackend = &backend;
+
+        let meta = dyn_backend.metadata();
+        assert_eq!(meta.source_id, "jmdict-eng-common");
+        assert!(meta.entry_count > 20_000, "unexpected entry count: {}", meta.entry_count);
+        assert!(meta.license.contains("CC BY-SA 4.0"));
+        assert!(meta.attribution.contains("EDRDG"));
+
+        // Exact kanji lookup
+        let taberu = dyn_backend.lookup("食べる", None, 5).expect("lookup 食べる");
+        assert!(!taberu.is_empty());
+        assert!(taberu[0].readings.iter().any(|r| r == "たべる"));
+        assert!(taberu[0]
+            .senses
+            .iter()
+            .any(|s| s.glosses.iter().any(|g| g.contains("eat"))));
+
+        // Conjugated form lookup via lindera lemmatization fallback!
+        let tabemashita = dyn_backend
+            .lookup("食べました", None, 5)
+            .expect("lookup 食べました");
+        assert!(
+            tabemashita
+                .iter()
+                .any(|e| e.kanji.iter().any(|k| k == "食べる")),
+            "Expected conjugated 食べました to resolve to 食べる, got {:?}",
+            tabemashita
+        );
+
+        // Reading hint disambiguation (中: なか vs ちゅう)
+        let naka = dyn_backend
+            .lookup("中", Some("なか"), 5)
+            .expect("lookup 中 (なか)");
+        assert!(!naka.is_empty());
+        assert!(naka[0].readings.iter().any(|r| r == "なか"));
+
+        // Other core words
+        for word in ["行く", "途中", "今日", "一人", "上手"] {
+            let hits = dyn_backend.lookup(word, None, 3).expect("lookup core word");
+            assert!(!hits.is_empty(), "Expected dictionary entry for '{word}'");
+        }
+    }
+
+    #[test]
+    fn resource_candidates_include_primary_and_dev_ancestors() {
+        let primary = PathBuf::from("/app/target/debug/resources/jmdict-eng-common.json.gz");
+        let exe = PathBuf::from("/app/src-tauri/target/debug/tama-desktop");
+        let candidates = jmdict_resource_candidates(&primary, Some(&exe));
+        assert_eq!(candidates[0], primary);
+        assert!(candidates.contains(&PathBuf::from(
+            "/app/src-tauri/resources/jmdict-eng-common.json.gz"
+        )));
+    }
+}

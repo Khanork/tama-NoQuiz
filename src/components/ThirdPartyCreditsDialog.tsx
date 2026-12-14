@@ -124,6 +124,42 @@ export function ThirdPartyCreditsDialog({
             </div>
           </section>
 
+          <section className="space-y-2 rounded-lg border p-4">
+            <div>
+              <h2 className="font-semibold">{t("settings.jmdictCreditTitle")}</h2>
+              <p className="mt-1 text-muted-foreground">
+                {t("settings.jmdictCreditDescription")}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              <a
+                href="https://www.edrdg.org/edrdg/licence.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                {t("settings.jmdictEdrdgSite")}
+              </a>
+              <a
+                href="https://github.com/scriptin/jmdict-simplified"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                {t("settings.jmdictSimplifiedRepo")}
+              </a>
+              <a
+                href="https://github.com/lindera/lindera"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                {t("settings.linderaRepo")}
+              </a>
+            </div>
+          </section>
+
           {ttsEngine === "voicevox" && selectedVoice ? (
             <section className="space-y-2">
               <h2 className="font-semibold">

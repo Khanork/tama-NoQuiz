@@ -31,7 +31,8 @@
     "targets": "all",
     "createUpdaterArtifacts": true,
     "resources": [
-      "resources/silero_vad.onnx"
+      "resources/silero_vad.onnx",
+      "resources/jmdict-eng-common.json.gz"
     ],
     "icon": [
       "icons/32x32.png",

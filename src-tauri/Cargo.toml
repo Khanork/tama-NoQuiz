@@ -31,6 +31,8 @@ futures-util = "0.3"
 base64 = "0.22"
 sha2 = "0.10.9"
 sevenz-rust2 = "0.28.0"
+flate2 = "1.1.9"
+lindera = { version = "7.4.2", default-features = false, features = ["embed-ipadic"] }
 cpal = "0.15"
 rubato = "0.16"
 vad-rs = { git = "https://github.com/cjpais/vad-rs", default-features = false }

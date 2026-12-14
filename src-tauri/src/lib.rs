@@ -1,5 +1,6 @@
 mod db;
 pub mod downloads;
+pub mod japanese;
 mod secrets;
 mod tts_manager;
 mod voice_session;
@@ -381,6 +382,10 @@ pub fn run() {
             secrets::set_secret,
             secrets::delete_secret,
             secrets::clear_all_secrets,
+            japanese::analyze_japanese_text,
+            japanese::japanese_to_hiragana,
+            japanese::lookup_japanese_dictionary,
+            japanese::get_dictionary_metadata,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
