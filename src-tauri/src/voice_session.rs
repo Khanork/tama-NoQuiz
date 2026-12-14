@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::whisper::WhisperModelState;
 
-const TARGET_SAMPLE_RATE: u32 = 16000;
+pub(crate) const TARGET_SAMPLE_RATE: u32 = 16000;
 const VAD_FRAME_MS: u32 = 32; // Silero v3 at 16kHz expects 512 samples = 32ms
 
 const SPEECH_THRESHOLD: f32 = 0.5;
@@ -124,6 +124,13 @@ impl VoiceSessionState {
         }
     }
 
+    pub fn is_session_running(&self) -> bool {
+        self.handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     pub fn stop_monitor_sync(&self) {
         if let Ok(mut lock) = self.monitor.lock() {
             if let Some(mut handle) = lock.take() {
@@ -168,7 +175,7 @@ impl Drop for SessionHandle {
 
 // ── Frame resampler ─────────────────────────────────────────────────────────
 
-struct FrameResampler {
+pub(crate) struct FrameResampler {
     resampler: Option<FftFixedIn<f32>>,
     chunk_in: usize,
     in_buf: Vec<f32>,
@@ -177,7 +184,7 @@ struct FrameResampler {
 }
 
 impl FrameResampler {
-    fn new(in_hz: usize, out_hz: usize, frame_dur: Duration) -> Self {
+    pub(crate) fn new(in_hz: usize, out_hz: usize, frame_dur: Duration) -> Self {
         let frame_samples = ((out_hz as f64 * frame_dur.as_secs_f64()).round()) as usize;
         assert!(frame_samples > 0);
 
@@ -196,7 +203,7 @@ impl FrameResampler {
         }
     }
 
-    fn push(&mut self, mut src: &[f32], mut emit: impl FnMut(&[f32])) {
+    pub(crate) fn push(&mut self, mut src: &[f32], mut emit: impl FnMut(&[f32])) {
         if self.resampler.is_none() {
             self.emit_frames(src, &mut emit);
             return;
@@ -222,7 +229,7 @@ impl FrameResampler {
         }
     }
 
-    fn flush(&mut self, mut emit: impl FnMut(&[f32])) {
+    pub(crate) fn flush(&mut self, mut emit: impl FnMut(&[f32])) {
         if let Some(ref mut resampler) = self.resampler {
             if !self.in_buf.is_empty() {
                 self.in_buf.resize(self.chunk_in, 0.0);
@@ -457,7 +464,7 @@ fn write_selected_device_to_path(path: &Path, device: Option<&str>) -> Result<()
     }
 }
 
-fn sync_selected_device_from_disk(
+pub(crate) fn sync_selected_device_from_disk(
     app: &AppHandle,
     voice_state: &VoiceSessionState,
 ) -> Option<String> {
@@ -473,7 +480,7 @@ fn sync_selected_device_from_disk(
 /// Resolve a `cpal::Device` matching `preferred_name`, falling back to the
 /// system default input device when unset or disconnected.
 /// Returns `(device, fell_back_to_default)`.
-fn resolve_input_device(
+pub(crate) fn resolve_input_device(
     host: &cpal::Host,
     preferred_name: Option<&str>,
 ) -> Result<(cpal::Device, bool), String> {
@@ -501,7 +508,7 @@ fn resolve_input_device(
     Ok((default_dev, false))
 }
 
-fn open_input_stream(
+pub(crate) fn open_input_stream(
     device: &cpal::Device,
     tx: mpsc::Sender<Vec<f32>>,
 ) -> Result<(cpal::Stream, u32, usize, SampleFormat), String> {
@@ -1287,6 +1294,16 @@ pub async fn start_voice_session(
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 let whisper_state = task_app.state::<WhisperModelState>();
+                let debug_enabled = task_app
+                    .state::<crate::voice_debug::VoiceDebugState>()
+                    .mode()
+                    .is_enabled();
+                let debug_audio = debug_enabled.then(|| audio.clone());
+                let debug_model_id = if debug_enabled {
+                    whisper_state.loaded_model_id()
+                } else {
+                    None
+                };
                 match crate::whisper::transcribe_pcm(
                     &whisper_state,
                     audio,
@@ -1296,6 +1313,14 @@ pub async fn start_voice_session(
                 .await
                 {
                     Ok(text) => {
+                        if let Some(samples) = debug_audio {
+                            crate::voice_debug::record_voice_turn_if_enabled(
+                                &task_app,
+                                &samples,
+                                debug_model_id,
+                                text.clone(),
+                            );
+                        }
                         if !task_shutdown.load(Ordering::Relaxed) {
                             let _ = task_app
                                 .emit("voice-transcription", TranscriptionPayload { text });

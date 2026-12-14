@@ -108,6 +108,8 @@ import {
 import { VoicevoxControl } from "@/components/VoicevoxControl";
 import { SBV2Control } from "@/components/SBV2Control";
 import { MicrophoneSection } from "@/components/settings/MicrophoneSection";
+import { VoiceDebugCaptureSection } from "@/components/settings/VoiceDebugCaptureSection";
+import { setVoiceDebugMode } from "@/services/voice-debug";
 import { ThirdPartyCreditsDialog } from "@/components/ThirdPartyCreditsDialog";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { getVoicevoxAttribution } from "@/services/credits";
@@ -1164,6 +1166,7 @@ export function Settings() {
       clearStoredVoicevoxCpuThreads();
       clearStoredAudioInputDevice();
       await setSelectedAudioInputDevice(null).catch(() => {});
+      await setVoiceDebugMode("off").catch(() => {});
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
       setLocalModelState(DEFAULT_LOCAL_MODEL);
       setLocalApiKeyState("");
@@ -2519,6 +2522,12 @@ export function Settings() {
                 />
               </div>
             )}
+            <VoiceDebugCaptureSection
+              onStatusMessage={(type, text) => {
+                setMessage({ type, text });
+                window.setTimeout(() => setMessage(null), 3000);
+              }}
+            />
           </CardContent>
         </Card>
 

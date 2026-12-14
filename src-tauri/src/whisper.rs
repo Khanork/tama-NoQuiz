@@ -129,6 +129,14 @@ impl WhisperModelState {
             .is_some()
     }
 
+    pub fn loaded_model_id(&self) -> Option<String> {
+        self.loaded_meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|m| m.model_id.clone())
+    }
+
     fn loaded_meta(&self) -> Option<LoadedModelMeta> {
         self.loaded_meta
             .lock()

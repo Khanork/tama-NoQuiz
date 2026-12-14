@@ -3,6 +3,7 @@ pub mod downloads;
 pub mod japanese;
 mod secrets;
 mod tts_manager;
+mod voice_debug;
 mod voice_session;
 pub mod whisper;
 
@@ -15,6 +16,7 @@ use tauri::menu::{
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
 use tts_manager::TTSProcessState;
+use voice_debug::VoiceDebugState;
 use voice_session::VoiceSessionState;
 use whisper::WhisperModelState;
 
@@ -327,6 +329,7 @@ pub fn run() {
         .manage(WhisperModelState::new())
         .manage(TTSProcessState::new())
         .manage(VoiceSessionState::new())
+        .manage(VoiceDebugState::new())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:tama.db", db_migrations())
@@ -348,6 +351,9 @@ pub fn run() {
                     .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
                     .build(),
             )?;
+
+            // Clean up any leftover temporary voice debug files from a previous crashed run.
+            voice_debug::cleanup_on_startup(app.handle());
 
             // Configure SQLite WAL mode, auto-load Whisper model, and auto-start VOICEVOX at startup
             let handle = app.handle().clone();
@@ -394,6 +400,14 @@ pub fn run() {
             voice_session::set_selected_audio_input_device,
             voice_session::start_mic_monitor,
             voice_session::stop_mic_monitor,
+            voice_debug::get_voice_debug_status,
+            voice_debug::set_voice_debug_mode,
+            voice_debug::update_voice_debug_expected_text,
+            voice_debug::read_voice_debug_sample_wav_base64,
+            voice_debug::delete_voice_debug_sample,
+            voice_debug::clear_voice_debug_samples,
+            voice_debug::start_debug_sample_recording,
+            voice_debug::stop_debug_sample_recording,
             db::replace_account_bundle,
             db::clear_all_data,
             db::migrate_legacy_local_storage_entry,
@@ -415,6 +429,9 @@ pub fn run() {
 
                 let voice_state = app_handle.state::<VoiceSessionState>();
                 voice_state.shutdown();
+
+                let voice_debug_state = app_handle.state::<VoiceDebugState>();
+                voice_debug_state.shutdown_and_wipe(app_handle);
 
                 let tts_state = app_handle.state::<TTSProcessState>();
                 tts_manager::shutdown(&tts_state);
