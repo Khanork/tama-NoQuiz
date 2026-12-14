@@ -74,7 +74,9 @@ import {
 } from "@/services/transcription";
 import {
   type VoiceInputMode,
+  clearStoredAudioInputDevice,
   getVoiceInputMode,
+  setSelectedAudioInputDevice,
   setVoiceInputMode,
 } from "@/services/voice-input";
 import {
@@ -105,6 +107,7 @@ import {
 } from "@/lib/ollama-tags";
 import { VoicevoxControl } from "@/components/VoicevoxControl";
 import { SBV2Control } from "@/components/SBV2Control";
+import { MicrophoneSection } from "@/components/settings/MicrophoneSection";
 import { ThirdPartyCreditsDialog } from "@/components/ThirdPartyCreditsDialog";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { getVoicevoxAttribution } from "@/services/credits";
@@ -1159,6 +1162,8 @@ export function Settings() {
       clearStoredWhisperModelId();
       clearStoredWhisperCpuThreads();
       clearStoredVoicevoxCpuThreads();
+      clearStoredAudioInputDevice();
+      await setSelectedAudioInputDevice(null).catch(() => {});
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);
       setLocalModelState(DEFAULT_LOCAL_MODEL);
       setLocalApiKeyState("");
@@ -2247,6 +2252,12 @@ export function Settings() {
                     </button>
                   </div>
                 }
+              />
+              <MicrophoneSection
+                onStatusMessage={(type, text) => {
+                  setMessage({ type, text });
+                  window.setTimeout(() => setMessage(null), 3000);
+                }}
               />
               <SettingRow
                 label={t("settings.speechRecognition")}

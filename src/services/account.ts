@@ -66,7 +66,13 @@ import {
   setWhisperCpuThreads,
   setWhisperModel,
 } from "@/services/whisper-local";
-import { getVoiceInputMode, setVoiceInputMode } from "@/services/voice-input";
+import {
+  clearStoredAudioInputDevice,
+  getStoredAudioInputDevice,
+  getVoiceInputMode,
+  setSelectedAudioInputDevice,
+  setVoiceInputMode,
+} from "@/services/voice-input";
 import type {
   AccountBundleV1,
   AccountPreferences,
@@ -353,7 +359,10 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
         value.whisperCpuThreads >= 1)) &&
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
-      value.voiceInputMode === "push-to-talk")
+      value.voiceInputMode === "push-to-talk") &&
+    (value.audioInputDevice === undefined ||
+      value.audioInputDevice === null ||
+      isString(value.audioInputDevice))
   );
 }
 
@@ -450,6 +459,7 @@ export function getAccountPreferences(): AccountPreferences {
     whisperModel: getStoredWhisperModelId(),
     whisperCpuThreads: getStoredWhisperCpuThreads(),
     voiceInputMode: getVoiceInputMode(),
+    audioInputDevice: getStoredAudioInputDevice(),
   };
 }
 
@@ -505,6 +515,14 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
   }
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
+  }
+  if (preferences.audioInputDevice !== undefined) {
+    if (preferences.audioInputDevice) {
+      void setSelectedAudioInputDevice(preferences.audioInputDevice).catch(() => {});
+    } else {
+      clearStoredAudioInputDevice();
+      void setSelectedAudioInputDevice(null).catch(() => {});
+    }
   }
 }
 

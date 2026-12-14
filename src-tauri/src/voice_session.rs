@@ -37,6 +37,9 @@ const MIN_SPEECH_RATIO: f32 = 0.15;
 
 const RESAMPLER_CHUNK: usize = 1024;
 const AMPLITUDE_INTERVAL_MS: u64 = 50;
+const MIC_MONITOR_INTERVAL_MS: u64 = 50;
+const MIC_CLIPPING_PEAK_THRESHOLD: f32 = 0.98;
+const SELECTED_INPUT_DEVICE_FILE: &str = "audio_input_device.txt";
 const MAX_VOICE_LOG_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB per log file, 1 rotated backup
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -72,6 +75,25 @@ struct ErrorPayload {
     message: String,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputDeviceInfo {
+    pub name: String,
+    pub is_default: bool,
+    pub is_monitor: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicLevelPayload {
+    pub rms: f32,
+    pub peak: f32,
+    pub db: f32,
+    pub clipping: bool,
+    pub device_name: String,
+    pub fell_back_to_default: bool,
+}
+
 enum SegmentSink {
     /// Keep PCM inside Rust and transcribe directly via the reusable local WhisperState.
     LocalWhisper(tokio::sync::mpsc::UnboundedSender<Vec<f32>>),
@@ -83,6 +105,8 @@ enum SegmentSink {
 
 pub struct VoiceSessionState {
     handle: Mutex<Option<SessionHandle>>,
+    monitor: Mutex<Option<SessionHandle>>,
+    selected_device: Mutex<Option<String>>,
     paused: Arc<AtomicBool>,
     push_to_talk_active: Arc<AtomicBool>,
     initial_prompt: Arc<Mutex<Option<String>>>,
@@ -92,14 +116,29 @@ impl VoiceSessionState {
     pub fn new() -> Self {
         Self {
             handle: Mutex::new(None),
+            monitor: Mutex::new(None),
+            selected_device: Mutex::new(None),
             paused: Arc::new(AtomicBool::new(false)),
             push_to_talk_active: Arc::new(AtomicBool::new(false)),
             initial_prompt: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Stop any running voice session. Called on app exit.
+    pub fn stop_monitor_sync(&self) {
+        if let Ok(mut lock) = self.monitor.lock() {
+            if let Some(mut handle) = lock.take() {
+                handle.shutdown.store(true, Ordering::SeqCst);
+                if let Some(w) = handle.worker.take() {
+                    let _ = w.join();
+                }
+                log::info!("Mic monitor stopped");
+            }
+        }
+    }
+
+    /// Stop any running voice session or mic monitor. Called on app exit.
     pub fn shutdown(&self) {
+        self.stop_monitor_sync();
         self.push_to_talk_active.store(false, Ordering::SeqCst);
         if let Ok(mut lock) = self.handle.lock() {
             if let Some(mut handle) = lock.take() {
@@ -313,12 +352,199 @@ where
         .collect()
 }
 
+pub fn is_likely_monitor_source(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains(".monitor")
+        || lower.starts_with("monitor of ")
+        || lower.contains(" monitor")
+        || lower.contains("stereo mix")
+        || lower.contains("loopback")
+}
+
+pub fn dedupe_and_sort_input_devices(
+    raw_names: Vec<String>,
+    default_name: Option<&str>,
+) -> Vec<AudioInputDeviceInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut devices = Vec::new();
+    let default_trimmed = default_name.map(str::trim).filter(|s| !s.is_empty());
+
+    for raw in raw_names {
+        let name = raw.trim().to_string();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        let is_default = default_trimmed.map(|d| d == name).unwrap_or(false);
+        let is_monitor = is_likely_monitor_source(&name);
+        devices.push(AudioInputDeviceInfo {
+            name,
+            is_default,
+            is_monitor,
+        });
+    }
+
+    devices.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.is_monitor.cmp(&b.is_monitor))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    devices
+}
+
+/// Compute `(rms, peak, db, clipping)` for a mono f32 PCM slice.
+pub fn compute_audio_level(samples: &[f32]) -> (f32, f32, f32, bool) {
+    if samples.is_empty() {
+        return (0.0, 0.0, -60.0, false);
+    }
+
+    let mut sum_sq = 0.0_f64;
+    let mut peak = 0.0_f32;
+    for &sample in samples {
+        let abs = sample.abs();
+        if abs > peak {
+            peak = abs;
+        }
+        let v = sample as f64;
+        sum_sq += v * v;
+    }
+
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+    let db = (20.0 * rms.max(1e-6).log10()).clamp(-60.0, 0.0);
+    let clipping = peak >= MIC_CLIPPING_PEAK_THRESHOLD;
+    (rms, peak, db, clipping)
+}
+
+fn normalize_device_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn selected_input_device_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Failed to get app config dir: {e}"))?;
+    Ok(dir.join(SELECTED_INPUT_DEVICE_FILE))
+}
+
+fn read_selected_device_from_path(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| normalize_device_name(Some(&raw)))
+}
+
+fn write_selected_device_to_path(path: &Path, device: Option<&str>) -> Result<(), String> {
+    let normalized = normalize_device_name(device);
+    match normalized {
+        Some(name) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create config dir: {e}"))?;
+            }
+            std::fs::write(path, name)
+                .map_err(|e| format!("Failed to save selected microphone: {e}"))
+        }
+        None => {
+            if path.exists() {
+                std::fs::remove_file(path)
+                    .map_err(|e| format!("Failed to clear selected microphone: {e}"))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn sync_selected_device_from_disk(
+    app: &AppHandle,
+    voice_state: &VoiceSessionState,
+) -> Option<String> {
+    let configured = selected_input_device_file(app)
+        .ok()
+        .and_then(|path| read_selected_device_from_path(&path));
+    if let Ok(mut guard) = voice_state.selected_device.lock() {
+        *guard = configured.clone();
+    }
+    configured
+}
+
+/// Resolve a `cpal::Device` matching `preferred_name`, falling back to the
+/// system default input device when unset or disconnected.
+/// Returns `(device, fell_back_to_default)`.
+fn resolve_input_device(
+    host: &cpal::Host,
+    preferred_name: Option<&str>,
+) -> Result<(cpal::Device, bool), String> {
+    if let Some(target) = normalize_device_name(preferred_name) {
+        if let Ok(devices) = host.input_devices() {
+            for device in devices {
+                if device.name().ok().as_deref().map(str::trim) == Some(target.as_str()) {
+                    return Ok((device, false));
+                }
+            }
+        }
+        log::warn!(
+            "Preferred microphone '{}' not found, falling back to system default input device",
+            target
+        );
+        let fallback = host
+            .default_input_device()
+            .ok_or_else(|| "No input audio device found".to_string())?;
+        return Ok((fallback, true));
+    }
+
+    let default_dev = host
+        .default_input_device()
+        .ok_or_else(|| "No input audio device found".to_string())?;
+    Ok((default_dev, false))
+}
+
+fn open_input_stream(
+    device: &cpal::Device,
+    tx: mpsc::Sender<Vec<f32>>,
+) -> Result<(cpal::Stream, u32, usize, SampleFormat), String> {
+    let supported_config = get_preferred_config(device)?;
+    let sample_rate = supported_config.sample_rate().0;
+    let channels = supported_config.channels() as usize;
+    let sample_format = supported_config.sample_format();
+    let config: cpal::StreamConfig = supported_config.into();
+
+    let stream = match sample_format {
+        SampleFormat::I8 => build_typed_input_stream::<i8>(device, &config, channels, tx),
+        SampleFormat::I16 => build_typed_input_stream::<i16>(device, &config, channels, tx),
+        SampleFormat::I32 => build_typed_input_stream::<i32>(device, &config, channels, tx),
+        SampleFormat::I64 => build_typed_input_stream::<i64>(device, &config, channels, tx),
+        SampleFormat::U8 => build_typed_input_stream::<u8>(device, &config, channels, tx),
+        SampleFormat::U16 => build_typed_input_stream::<u16>(device, &config, channels, tx),
+        SampleFormat::U32 => build_typed_input_stream::<u32>(device, &config, channels, tx),
+        SampleFormat::U64 => build_typed_input_stream::<u64>(device, &config, channels, tx),
+        SampleFormat::F32 => build_typed_input_stream::<f32>(device, &config, channels, tx),
+        SampleFormat::F64 => build_typed_input_stream::<f64>(device, &config, channels, tx),
+        _ => {
+            return Err(format!(
+                "Unsupported microphone sample format: {sample_format}"
+            ));
+        }
+    }
+    .map_err(|e| format!("Failed to build input stream: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("Failed to start audio stream: {e}"))?;
+
+    Ok((stream, sample_rate, channels, sample_format))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use super::{
-        append_rotating_log, downmix_samples, rotated_log_path, segment_has_enough_speech,
-        vad_model_candidates, RecordingMode,
+        append_rotating_log, compute_audio_level, dedupe_and_sort_input_devices, downmix_samples,
+        is_likely_monitor_source, read_selected_device_from_path, rotated_log_path,
+        segment_has_enough_speech, vad_model_candidates, write_selected_device_to_path,
+        RecordingMode,
     };
 
     #[test]
@@ -411,86 +637,128 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn dedupe_and_sort_input_devices_prioritizes_default_and_flags_monitors() {
+        assert!(is_likely_monitor_source("alsa_output.pci.analog-stereo.monitor"));
+        assert!(is_likely_monitor_source("Monitor of Built-in Audio"));
+        assert!(is_likely_monitor_source("Stereo Mix (Realtek)"));
+        assert!(!is_likely_monitor_source("USB Condenser Microphone"));
+
+        let list = dedupe_and_sort_input_devices(
+            vec![
+                "alsa_output.hdmi.monitor".to_string(),
+                "  ".to_string(),
+                "USB Mic".to_string(),
+                "Built-in Mic".to_string(),
+                "USB Mic".to_string(),
+                "Monitor of Speakers".to_string(),
+            ],
+            Some("Built-in Mic"),
+        );
+
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[0].name, "Built-in Mic");
+        assert!(list[0].is_default);
+        assert!(!list[0].is_monitor);
+
+        assert_eq!(list[1].name, "USB Mic");
+        assert!(!list[1].is_default);
+        assert!(!list[1].is_monitor);
+
+        assert!(list[2].is_monitor);
+        assert!(list[3].is_monitor);
+    }
+
+    #[test]
+    fn compute_audio_level_detects_silence_speech_and_clipping() {
+        let (rms, peak, db, clip) = compute_audio_level(&[]);
+        assert_eq!(rms, 0.0);
+        assert_eq!(peak, 0.0);
+        assert_eq!(db, -60.0);
+        assert!(!clip);
+
+        let (rms_s, peak_s, db_s, clip_s) = compute_audio_level(&[0.05, -0.05, 0.05, -0.05]);
+        assert!((rms_s - 0.05).abs() < 1e-4);
+        assert!((peak_s - 0.05).abs() < 1e-4);
+        assert!(db_s > -30.0 && db_s < -20.0);
+        assert!(!clip_s);
+
+        let (_rms_c, peak_c, _db_c, clip_c) = compute_audio_level(&[0.1, -0.99, 0.2]);
+        assert!((peak_c - 0.99).abs() < 1e-4);
+        assert!(clip_c);
+    }
+
+    #[test]
+    fn selected_device_file_round_trips_and_clears_on_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "tama-mic-select-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("audio_input_device.txt");
+
+        assert_eq!(read_selected_device_from_path(&path), None);
+        write_selected_device_to_path(&path, Some("  USB Headset  ")).expect("write");
+        assert_eq!(
+            read_selected_device_from_path(&path),
+            Some("USB Headset".to_string())
+        );
+
+        write_selected_device_to_path(&path, None).expect("clear");
+        assert!(!path.exists());
+        assert_eq!(read_selected_device_from_path(&path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ── Worker: owns the cpal stream + runs VAD pipeline ────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     app: AppHandle,
     shutdown: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     push_to_talk_active: Arc<AtomicBool>,
     recording_mode: RecordingMode,
+    selected_device: Option<String>,
     vad_model_path: String,
     segment_sink: SegmentSink,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
     // -- Open microphone (all on this thread so Stream doesn't cross threads) --
     let host = cpal::default_host();
-    let device = match host.default_input_device() {
-        Some(d) => d,
-        None => {
-            let _ = ready_tx.send(Err("No input audio device found".into()));
-            return;
-        }
-    };
-
-    let supported_config = match get_preferred_config(&device) {
-        Ok(c) => c,
+    let (device, fell_back) = match resolve_input_device(&host, selected_device.as_deref()) {
+        Ok(res) => res,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
             return;
         }
     };
 
-    let sample_rate = supported_config.sample_rate().0;
-    let channels = supported_config.channels() as usize;
-    let sample_format = supported_config.sample_format();
+    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+    let (stream, sample_rate, channels, sample_format) = match open_input_stream(&device, tx) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    };
 
     let dev_info = format!(
-        "Audio device: {:?}, rate: {}, channels: {}, format: {:?}",
+        "Audio device: {:?} (fallback={}), rate: {}, channels: {}, format: {:?}",
         device.name().unwrap_or_default(),
+        fell_back,
         sample_rate,
         channels,
-        supported_config.sample_format()
+        sample_format
     );
     log::info!("{}", dev_info);
     diag_log(&app, &dev_info);
-
-    let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let config: cpal::StreamConfig = supported_config.into();
-
-    let stream_result = match sample_format {
-        SampleFormat::I8 => build_typed_input_stream::<i8>(&device, &config, channels, tx),
-        SampleFormat::I16 => build_typed_input_stream::<i16>(&device, &config, channels, tx),
-        SampleFormat::I32 => build_typed_input_stream::<i32>(&device, &config, channels, tx),
-        SampleFormat::I64 => build_typed_input_stream::<i64>(&device, &config, channels, tx),
-        SampleFormat::U8 => build_typed_input_stream::<u8>(&device, &config, channels, tx),
-        SampleFormat::U16 => build_typed_input_stream::<u16>(&device, &config, channels, tx),
-        SampleFormat::U32 => build_typed_input_stream::<u32>(&device, &config, channels, tx),
-        SampleFormat::U64 => build_typed_input_stream::<u64>(&device, &config, channels, tx),
-        SampleFormat::F32 => build_typed_input_stream::<f32>(&device, &config, channels, tx),
-        SampleFormat::F64 => build_typed_input_stream::<f64>(&device, &config, channels, tx),
-        _ => {
-            let _ = ready_tx.send(Err(format!(
-                "Unsupported microphone sample format: {sample_format}"
-            )));
-            return;
-        }
-    };
-
-    let stream = match stream_result {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready_tx.send(Err(format!("Failed to build input stream: {e}")));
-            return;
-        }
-    };
-
-    if let Err(e) = stream.play() {
-        let _ = ready_tx.send(Err(format!("Failed to start audio stream: {e}")));
-        return;
-    }
 
     // -- Initialize VAD --
     diag_log(&app, &format!("Loading VAD model from: {}", vad_model_path));
@@ -1048,6 +1316,11 @@ pub async fn start_voice_session(
         SegmentSink::WebViewBase64
     };
 
+    // Stop any live Settings mic monitor before opening the voice session stream.
+    voice_state.stop_monitor_sync();
+
+    let selected_device = sync_selected_device_from_disk(&app, &voice_state);
+
     let worker_shutdown = shutdown.clone();
     let worker_paused = voice_state.paused.clone();
     let worker_push_to_talk_active = voice_state.push_to_talk_active.clone();
@@ -1059,6 +1332,7 @@ pub async fn start_voice_session(
             worker_paused,
             worker_push_to_talk_active,
             recording_mode,
+            selected_device,
             vad_path_str,
             segment_sink,
             ready_tx,
@@ -1177,6 +1451,172 @@ pub async fn end_push_to_talk(voice_state: State<'_, VoiceSessionState>) -> Resu
     voice_state
         .push_to_talk_active
         .store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+// ── Microphone selection & live level monitor (Settings) ────────────────────
+
+#[tauri::command]
+pub async fn list_audio_input_devices() -> Result<Vec<AudioInputDeviceInfo>, String> {
+    tokio::task::spawn_blocking(|| {
+        let host = cpal::default_host();
+        let default_name = host
+            .default_input_device()
+            .and_then(|d| d.name().ok());
+        let raw_names: Vec<String> = match host.input_devices() {
+            Ok(iter) => iter.filter_map(|d| d.name().ok()).collect(),
+            Err(err) => {
+                log::warn!("Failed to enumerate audio input devices: {err}");
+                default_name.clone().into_iter().collect()
+            }
+        };
+        dedupe_and_sort_input_devices(raw_names, default_name.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to list audio input devices: {e}"))
+}
+
+#[tauri::command]
+pub fn get_selected_audio_input_device(
+    app: AppHandle,
+    voice_state: State<'_, VoiceSessionState>,
+) -> Result<Option<String>, String> {
+    Ok(sync_selected_device_from_disk(&app, &voice_state))
+}
+
+#[tauri::command]
+pub fn set_selected_audio_input_device(
+    app: AppHandle,
+    voice_state: State<'_, VoiceSessionState>,
+    device_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let normalized = normalize_device_name(device_name.as_deref());
+    let path = selected_input_device_file(&app)?;
+    write_selected_device_to_path(&path, normalized.as_deref())?;
+    if let Ok(mut guard) = voice_state.selected_device.lock() {
+        *guard = normalized.clone();
+    }
+    log::info!(
+        "Selected audio input device updated: {}",
+        normalized.as_deref().unwrap_or("system default")
+    );
+    Ok(normalized)
+}
+
+fn run_mic_monitor_worker(
+    app: AppHandle,
+    shutdown: Arc<AtomicBool>,
+    preferred_device: Option<String>,
+    ready_tx: mpsc::SyncSender<Result<String, String>>,
+) {
+    let host = cpal::default_host();
+    let (device, fell_back) = match resolve_input_device(&host, preferred_device.as_deref()) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    };
+
+    let device_name = device.name().unwrap_or_else(|_| "Default Microphone".to_string());
+    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+    let (stream, _sample_rate, _channels, _fmt) = match open_input_stream(&device, tx) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    };
+
+    let _ = ready_tx.send(Ok(device_name.clone()));
+
+    let mut window_buf: Vec<f32> = Vec::with_capacity(4096);
+    let mut last_emit = Instant::now();
+
+    while !shutdown.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(samples) => {
+                window_buf.extend_from_slice(&samples);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if last_emit.elapsed() >= Duration::from_millis(MIC_MONITOR_INTERVAL_MS) {
+            let (rms, peak, db, clipping) = compute_audio_level(&window_buf);
+            window_buf.clear();
+            let _ = app.emit(
+                "mic-monitor-level",
+                MicLevelPayload {
+                    rms,
+                    peak,
+                    db,
+                    clipping,
+                    device_name: device_name.clone(),
+                    fell_back_to_default: fell_back,
+                },
+            );
+            last_emit = Instant::now();
+        }
+    }
+
+    drop(stream);
+}
+
+#[tauri::command]
+pub async fn start_mic_monitor(
+    app: AppHandle,
+    voice_state: State<'_, VoiceSessionState>,
+    device_name: Option<String>,
+) -> Result<String, String> {
+    {
+        let lock = voice_state.handle.lock().map_err(|e| e.to_string())?;
+        if lock.is_some() {
+            return Err("Cannot test microphone while a voice session is active".into());
+        }
+    }
+
+    // Replace any already-running monitor cleanly.
+    voice_state.stop_monitor_sync();
+
+    let preferred = match device_name {
+        Some(name) => normalize_device_name(Some(&name)),
+        None => sync_selected_device_from_disk(&app, &voice_state),
+    };
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let worker_shutdown = shutdown.clone();
+    let worker_app = app.clone();
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
+
+    let worker = std::thread::spawn(move || {
+        run_mic_monitor_worker(worker_app, worker_shutdown, preferred, ready_tx);
+    });
+
+    let active_device_name = match ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "Timeout starting microphone monitor".to_string())?
+    {
+        Ok(name) => name,
+        Err(err) => {
+            shutdown.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            return Err(err);
+        }
+    };
+
+    let mut lock = voice_state.monitor.lock().map_err(|e| e.to_string())?;
+    *lock = Some(SessionHandle {
+        shutdown,
+        worker: Some(worker),
+    });
+    log::info!("Mic monitor started on '{}'", active_device_name);
+    Ok(active_device_name)
+}
+
+#[tauri::command]
+pub async fn stop_mic_monitor(voice_state: State<'_, VoiceSessionState>) -> Result<(), String> {
+    voice_state.stop_monitor_sync();
     Ok(())
 }
 

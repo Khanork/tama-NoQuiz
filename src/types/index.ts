@@ -284,6 +284,7 @@ export interface AccountPreferences {
   whisperModel?: WhisperModelId;
   whisperCpuThreads?: number | null;
   voiceInputMode?: "automatic" | "push-to-talk";
+  audioInputDevice?: string | null;
 }
 
 export interface AccountBundleV1 {
