@@ -1,12 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useI18n } from "@/i18n";
+import { emitDataChanged } from "@/services/app-events";
 import { formatDateTime, formatRelativeTime } from "@/services/locale-format";
-import { getQuizzes } from "@/services/storage";
+import { deleteAllQuizzes, deleteQuiz, getQuizzes } from "@/services/storage";
 import type { Quiz } from "@/types";
-import { ArrowRight, CircleHelp, Sparkles } from "lucide-react";
+import { ArrowRight, CircleHelp, Sparkles, Trash2 } from "lucide-react";
+
+type DeleteConfirmTarget =
+  | { kind: "single"; quiz: Quiz }
+  | { kind: "all" }
+  | null;
 
 export function QuizListScreen({
   onOpenQuiz,
@@ -17,16 +31,39 @@ export function QuizListScreen({
 }) {
   const { locale, t } = useI18n();
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadQuizzes = useCallback(() => {
+    void getQuizzes().then(setQuizzes);
+  }, []);
 
   useEffect(() => {
-    const loadQuizzes = () => {
-      void getQuizzes().then(setQuizzes);
-    };
-
     loadQuizzes();
     window.addEventListener("tama-data-changed", loadQuizzes);
     return () => window.removeEventListener("tama-data-changed", loadQuizzes);
-  }, []);
+  }, [loadQuizzes]);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    setError(null);
+    try {
+      if (deleteTarget.kind === "single") {
+        await deleteQuiz(deleteTarget.quiz.id);
+      } else {
+        await deleteAllQuizzes();
+      }
+      emitDataChanged("quiz-write");
+      setDeleteTarget(null);
+      loadQuizzes();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("quiz.deleteFailed"));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   return (
     <div className="flex h-full flex-col overflow-auto p-4">
@@ -38,11 +75,31 @@ export function QuizListScreen({
               {t("quiz.listDescription", { count: quizzes.length })}
             </p>
           </div>
-          <Button type="button" size="sm" onClick={onOpenSensei}>
-            <Sparkles className="mr-1 size-4" />
-            {t("quiz.askSensei")}
-          </Button>
+          <div className="flex items-center gap-2">
+            {quizzes.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-destructive hover:text-destructive"
+                onClick={() => setDeleteTarget({ kind: "all" })}
+              >
+                <Trash2 className="mr-1 size-4" />
+                {t("quiz.deleteAll")}
+              </Button>
+            )}
+            <Button type="button" size="sm" onClick={onOpenSensei}>
+              <Sparkles className="mr-1 size-4" />
+              {t("quiz.askSensei")}
+            </Button>
+          </div>
         </div>
+
+        {error && (
+          <p className="mb-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
 
         {quizzes.length === 0 ? (
           <div className="flex flex-1 items-center justify-center">
@@ -103,19 +160,34 @@ export function QuizListScreen({
                         </p>
                       </div>
 
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="shrink-0"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onOpenQuiz(quiz.id);
-                        }}
-                      >
-                        {latestAttempt ? t("quiz.review") : t("quiz.open")}
-                        <ArrowRight className="size-4" />
-                      </Button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenQuiz(quiz.id);
+                          }}
+                        >
+                          {latestAttempt ? t("quiz.review") : t("quiz.open")}
+                          <ArrowRight className="size-4" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-muted-foreground hover:text-destructive"
+                          title={t("quiz.delete")}
+                          aria-label={t("quiz.delete")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setDeleteTarget({ kind: "single", quiz });
+                          }}
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
                     </div>
                   </CardContent>
                 </Card>
@@ -124,6 +196,50 @@ export function QuizListScreen({
           </div>
         )}
       </div>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) {
+            setDeleteTarget(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {deleteTarget?.kind === "all"
+                ? t("quiz.deleteAllConfirmTitle")
+                : t("quiz.deleteConfirmTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {deleteTarget?.kind === "all"
+                ? t("quiz.deleteAllConfirmDescription", { count: quizzes.length })
+                : deleteTarget?.kind === "single"
+                  ? t("quiz.deleteConfirmDescription", { title: deleteTarget.quiz.title })
+                  : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleteTarget?.kind === "all" ? t("quiz.deleteAll") : t("quiz.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,12 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
+import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 import { emitDataChanged } from "@/services/app-events";
 import { ensureQuizReadings, quizNeedsReadingHydration } from "@/services/quiz-readings";
 import { buildQuizSenseiViewContext } from "@/services/sensei-context";
-import { getQuiz, saveQuiz } from "@/services/storage";
+import { deleteQuiz, getQuiz, saveQuiz } from "@/services/storage";
 import { cn } from "@/lib/utils";
 import type { Quiz, QuizAttempt, QuizQuestion, SenseiViewContext } from "@/types";
 
@@ -165,6 +174,8 @@ export function QuizScreen({
   const [submitted, setSubmitted] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -294,6 +305,21 @@ export function QuizScreen({
     }
   };
 
+  const handleDeleteQuiz = async () => {
+    setIsDeleting(true);
+    setError(null);
+    try {
+      await deleteQuiz(quiz.id);
+      emitDataChanged("quiz-write");
+      setConfirmDeleteOpen(false);
+      onBack();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : t("quiz.deleteFailed"));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col px-4 py-4">
       <div className="flex flex-1 min-h-0 flex-col gap-4">
@@ -320,9 +346,21 @@ export function QuizScreen({
                   </p>
                 ) : null}
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={onBack}>
-                {t("common.back")}
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                >
+                  <Trash2 className="mr-1 size-4" />
+                  {t("quiz.delete")}
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={onBack}>
+                  {t("common.back")}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -443,6 +481,42 @@ export function QuizScreen({
           </CardContent>
         </Card>
       </div>
+
+      <Dialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) {
+            setConfirmDeleteOpen(false);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("quiz.deleteConfirmTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("quiz.deleteConfirmDescription", { title: quiz.title })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              onClick={() => setConfirmDeleteOpen(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeleting}
+              onClick={() => void handleDeleteQuiz()}
+            >
+              {t("quiz.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

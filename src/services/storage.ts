@@ -557,6 +557,18 @@ export async function saveQuiz(quiz: Quiz): Promise<void> {
   );
 }
 
+export async function deleteQuiz(id: string): Promise<boolean> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM quizzes WHERE id = $1", [id]);
+  return (result.rowsAffected ?? 0) > 0;
+}
+
+export async function deleteAllQuizzes(): Promise<number> {
+  const d = await getDb();
+  const result = await d.execute("DELETE FROM quizzes");
+  return result.rowsAffected ?? 0;
+}
+
 // ── Custom Scenarios ────────────────────────────────────────────────
 
 interface ScenarioRow {
