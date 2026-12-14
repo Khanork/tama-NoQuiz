@@ -171,7 +171,7 @@ function buildAccountSummary(bundle: {
   activeStudyPlan?: Awaited<ReturnType<typeof getActiveStudyPlan>>;
 }): string {
   const recentQuizzes = bundle.summaryData.recentQuizzes.map((quiz) => ({
-    title: quiz.title,
+    title: isPlaceholderQuizText(quiz.title) ? "(untitled quiz)" : quiz.title,
     sourcePrompt: quiz.sourcePrompt,
     questionCount: quiz.questions.length,
     latestAttempt: quiz.latestAttempt
@@ -505,6 +505,51 @@ function normalizeQuizComparisonText(text: string): string {
     .toLowerCase();
 }
 
+const PLACEHOLDER_EXACT_NORMALIZED = new Set([
+  "なにかをしました",
+  "何かをしました",
+  "なにかをする",
+  "何かをする",
+  "なにか",
+  "何か",
+  "てすと",
+  "さんぷる",
+  "もんだいぶん",
+  "せんたくし",
+  "こたえ",
+  "choicea",
+  "choiceb",
+  "choicec",
+  "choiced",
+  "optiona",
+  "optionb",
+  "optionc",
+  "optiond",
+  "option1",
+  "option2",
+  "option3",
+  "option4",
+  "placeholder",
+  "sample",
+  "tbd",
+  "todo",
+  "xxx",
+  "n/a",
+  "none",
+]);
+
+const PLACEHOLDER_REGEX =
+  /^(?:choice\s*[a-d1-4]|option\s*[a-d1-4]|answer\s*[a-d1-4]|placeholder|tbd|todo|x{3,}|\.{3,}|…+|ー+|－+|_+)$/i;
+
+export function isPlaceholderQuizText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (PLACEHOLDER_REGEX.test(trimmed)) return true;
+  const normalized = normalizeQuizComparisonText(trimmed).replace(/[。．.！!？?、,「」『』()（）]/g, "");
+  if (!normalized) return true;
+  return PLACEHOLDER_EXACT_NORMALIZED.has(normalized);
+}
+
 function parseQuizQuestion(
   value: unknown,
   index: number
@@ -605,9 +650,13 @@ function parseQuizQuestion(
 
   if (!prompt) {
     errors.push(`${label} is missing prompt`);
+  } else if (isPlaceholderQuizText(prompt)) {
+    errors.push(`${label} prompt uses generic placeholder text "${prompt}"`);
   }
   if (!correctAnswer) {
     errors.push(`${label} is missing correctAnswer`);
+  } else if (isPlaceholderQuizText(correctAnswer)) {
+    errors.push(`${label} correctAnswer uses generic placeholder text "${correctAnswer}"`);
   }
   if (!explanation) {
     errors.push(`${label} is missing explanation`);
@@ -626,6 +675,10 @@ function parseQuizQuestion(
     } else {
       if (options && normalizedOptions.length !== options.length) {
         errors.push(`${label} contains duplicate options`);
+      }
+      const placeholderOption = normalizedOptions.find((opt) => isPlaceholderQuizText(opt));
+      if (placeholderOption) {
+        errors.push(`${label} contains placeholder option "${placeholderOption}"`);
       }
       if (correctAnswer && !normalizedOptions.includes(correctAnswer)) {
         errors.push(`${label} correctAnswer "${correctAnswer}" is not in options`);
@@ -762,9 +815,13 @@ export function validateGeneratedSenseiQuiz(raw: string): {
   const errors: string[] = [];
   if (!title) {
     errors.push("Missing quiz.title");
+  } else if (isPlaceholderQuizText(title)) {
+    errors.push(`quiz.title uses generic placeholder text "${title}"`);
   }
   if (!instructions) {
     errors.push("Missing quiz.instructions");
+  } else if (isPlaceholderQuizText(instructions)) {
+    errors.push(`quiz.instructions uses generic placeholder text "${instructions}"`);
   }
   if (!rawQuestions || rawQuestions.length === 0) {
     errors.push("Missing quiz.questions array");
@@ -850,9 +907,12 @@ Rules:
 - Create ${MIN_SENSEI_QUIZ_QUESTIONS} to ${MAX_SENSEI_QUIZ_QUESTIONS} questions.
 - Focus tightly on the student's request and recent struggles.
 - Prefer multiple_choice when possible because it is the easiest format to render and complete.
-- Every grammar or vocabulary sentence question (multiple_choice, dropdown, fill_blank) MUST include a clear blank placeholder "（\u3000）" where the missing word, particle, or conjugation belongs.
-- NEVER write a completed declarative sentence without a blank, and NEVER put the correctAnswer verbatim inside the prompt.
-- GOOD example: {"id":"q1","type":"multiple_choice","prompt":"きのう、えいがを（\u3000）。","promptReading":"きのう、えいがを（\u3000）。","options":["見ます","見ました","見ています"],"optionReadings":["みます","みました","みています"],"correctAnswer":"見ました","correctAnswerReading":"みました","explanation":"「きのう」があるので過去形「見ました」を使います。","explanationReading":"「きのう」があるのでかこけい「みました」をつかいます。"}
+- Write a clear, descriptive topic title naming the JLPT level or grammar focus (e.g. "N5 助詞と過去形の練習"). NEVER use vague filler titles or options like "なにかをしました", "テスト", or "choice A".
+- Every question MUST be unique (do NOT repeat the same sentence stem or copy the example below verbatim).
+- Every grammar or vocabulary sentence question (multiple_choice, dropdown, fill_blank) MUST include a clear blank placeholder "（\u3000）" inside the sentence where the missing word, particle, or conjugation belongs.
+- NEVER place a dangling blank "（\u3000）" after an already finished sentence ending in "。", NEVER write a completed declarative sentence without a blank, and NEVER put the correctAnswer verbatim inside the prompt.
+- Every multiple_choice question MUST have a clear grammatical or time cue so that EXACTLY ONE option is grammatically and semantically correct (for example, do not omit time markers when testing verb tense, and do not offer two valid options such as both "します" and "しています" with "毎日", or both "から" and "なら" for a reason).
+- GOOD example (illustrates format ONLY — do NOT copy this sentence into the quiz): {"id":"q1","type":"multiple_choice","prompt":"先週、京都へ（\u3000）。","promptReading":"せんしゅう、きょうとへ（\u3000）。","options":["行きます","行きました","行きません"],"optionReadings":["いきます","いきました","いきません"],"correctAnswer":"行きました","correctAnswerReading":"いきました","explanation":"「先週」があるので過去形「行きました」を使います。","explanationReading":"「せんしゅう」があるのでかこけい「いきました」をつかいます。"}
 - BAD examples (NEVER do these): "きのう、えいがをみました。" (no blank, already completed) or "コーヒーをのみたいです、けど、おみずがありません。" with correctAnswer "けど" (no blank and leaks the answer in the prompt).
 - Every question MUST have non-empty prompt, correctAnswer, and explanation; multiple_choice and dropdown MUST have 3-4 distinct options where correctAnswer matches one option verbatim.
 - Use Japanese only for the quiz content itself.
