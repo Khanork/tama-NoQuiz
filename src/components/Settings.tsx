@@ -39,6 +39,7 @@ import {
   type LLMProvider as LLMProviderType,
 } from "@/services/claude";
 import { TaskModelRoutingSection } from "@/components/settings/TaskModelRoutingSection";
+import { clearAdditionalLocalStorageKeys } from "@/lib/clear-storage-keys";
 import {
   clearModelCompatibilityPreferences,
   getOpenRouterModelCapabilities,
@@ -1165,6 +1166,7 @@ export function Settings() {
       clearStoredWhisperCpuThreads();
       clearStoredVoicevoxCpuThreads();
       clearStoredAudioInputDevice();
+      clearAdditionalLocalStorageKeys();
       await setSelectedAudioInputDevice(null).catch(() => {});
       await setVoiceDebugMode("off").catch(() => {});
       setLocalBaseUrlState(DEFAULT_LOCAL_BASE_URL);

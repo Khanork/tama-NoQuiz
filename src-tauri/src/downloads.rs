@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::header::{CONTENT_RANGE, RANGE};
@@ -11,8 +12,22 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Hard cap on total uncompressed bytes extracted from a single 7z archive (4 GiB)
+/// to mitigate decompression-bomb ("7z bomb") attacks.
+pub const MAX_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Prefix used to distinguish security rejections (path traversal, symlink escape,
+/// extraction size limit) from benign format/compatibility errors.
+pub const SECURITY_REJECTED_PREFIX: &str = "SECURITY_REJECTED:";
 #[cfg(unix)]
 const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
+
+/// Returns true when an extraction error represents a security policy rejection
+/// that must NEVER be retried with an external fallback extractor.
+pub fn is_security_extraction_error(err: &str) -> bool {
+    err.contains(SECURITY_REJECTED_PREFIX)
+}
 
 /// Compute lowercase hexadecimal SHA-256 digest of a file on disk.
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
@@ -45,7 +60,7 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     let actual = compute_file_sha256(path)?;
     if actual != expected {
         return Err(format!(
-            "SHA-256 checksum mismatch (expected {expected}, got {actual})"
+            "SHA-256 checksum mismatch (expected {expected}, got {actual}). The download may be corrupted or the upstream release may have been updated; please retry or check for a newer app version."
         ));
     }
     Ok(())
@@ -113,7 +128,11 @@ where
         .map(|m| m.len())
         .unwrap_or(0);
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(DOWNLOAD_READ_TIMEOUT)
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
     let mut request = client.get(url);
     if existing_len > 0 {
         request = request.header(RANGE, format!("bytes={existing_len}-"));
@@ -272,20 +291,33 @@ fn is_unix_symlink_entry(entry: &ArchiveEntry) -> bool {
         && ((entry.windows_attributes >> 16) & 0o170000) == 0o120000
 }
 
+fn security_err(msg: impl Into<String>) -> String {
+    let message = msg.into();
+    if message.starts_with(SECURITY_REJECTED_PREFIX) {
+        message
+    } else {
+        format!("{SECURITY_REJECTED_PREFIX} {message}")
+    }
+}
+
 /// Defense-in-depth validation of an archive entry path before writing anything:
 /// - Rejects `..`, root/prefix components, backslashes escaping `dest_root`, and empty names.
 /// - Checks every existing path component below `dest_root` to ensure no parent
 ///   is a symlink (blocks 2-step symlink-escape attacks).
 pub fn validate_entry_path(dest_root: &Path, entry_name: &str) -> Result<PathBuf, String> {
     let joined = sevenz_rust2::safe_join(dest_root, entry_name)
-        .map_err(|e| format!("Rejected unsafe archive entry '{entry_name}': {e}"))?;
+        .map_err(|e| security_err(format!("Rejected unsafe archive entry '{entry_name}': {e}")))?;
 
     let rel = joined.strip_prefix(dest_root).map_err(|_| {
-        format!("Rejected archive entry escaping destination root: '{entry_name}'")
+        security_err(format!(
+            "Rejected archive entry escaping destination root: '{entry_name}'"
+        ))
     })?;
 
     if rel.as_os_str().is_empty() {
-        return Err(format!("Rejected empty archive entry path: '{entry_name}'"));
+        return Err(security_err(format!(
+            "Rejected empty archive entry path: '{entry_name}'"
+        )));
     }
 
     let mut current = dest_root.to_path_buf();
@@ -295,10 +327,10 @@ pub fn validate_entry_path(dest_root: &Path, entry_name: &str) -> Result<PathBuf
                 current.push(part);
                 match std::fs::symlink_metadata(&current) {
                     Ok(meta) if meta.file_type().is_symlink() => {
-                        return Err(format!(
+                        return Err(security_err(format!(
                             "Rejected archive entry traversing symlink '{}': '{entry_name}'",
                             current.display()
-                        ));
+                        )));
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
@@ -311,9 +343,9 @@ pub fn validate_entry_path(dest_root: &Path, entry_name: &str) -> Result<PathBuf
                 }
             }
             _ => {
-                return Err(format!(
+                return Err(security_err(format!(
                     "Rejected archive entry with disallowed path component: '{entry_name}'"
-                ));
+                )));
             }
         }
     }
@@ -330,25 +362,25 @@ pub fn validate_safe_relative_symlink(
     raw_target: &str,
 ) -> Result<PathBuf, String> {
     if raw_target.is_empty() || raw_target.contains('\0') {
-        return Err("Rejected empty or NUL symlink target".to_string());
+        return Err(security_err("Rejected empty or NUL symlink target"));
     }
     if raw_target.starts_with('/') || raw_target.starts_with('\\') {
-        return Err(format!(
+        return Err(security_err(format!(
             "Rejected absolute symlink target: '{raw_target}'"
-        ));
+        )));
     }
 
     let target_path = Path::new(raw_target);
     if target_path.is_absolute() {
-        return Err(format!(
+        return Err(security_err(format!(
             "Rejected absolute symlink target: '{raw_target}'"
-        ));
+        )));
     }
 
     let rel_parent = link_path
         .parent()
         .and_then(|p| p.strip_prefix(dest_root).ok())
-        .ok_or_else(|| "Symlink path is outside destination root".to_string())?;
+        .ok_or_else(|| security_err("Symlink path is outside destination root"))?;
 
     let mut stack: Vec<std::ffi::OsString> = rel_parent
         .components()
@@ -364,26 +396,55 @@ pub fn validate_safe_relative_symlink(
             Component::Normal(part) => stack.push(part.to_os_string()),
             Component::ParentDir => {
                 if stack.pop().is_none() {
-                    return Err(format!(
+                    return Err(security_err(format!(
                         "Rejected symlink escaping destination root: '{raw_target}'"
-                    ));
+                    )));
                 }
             }
             Component::RootDir | Component::Prefix(_) => {
-                return Err(format!(
+                return Err(security_err(format!(
                     "Rejected symlink with root/prefix component: '{raw_target}'"
-                ));
+                )));
             }
         }
     }
 
     if stack.is_empty() {
-        return Err(format!(
+        return Err(security_err(format!(
             "Rejected symlink targeting destination root itself: '{raw_target}'"
-        ));
+        )));
     }
 
     Ok(target_path.to_path_buf())
+}
+
+struct LimitedByteReader<'a> {
+    inner: &'a mut dyn Read,
+    total_extracted: &'a mut u64,
+    max_extracted: u64,
+    exceeded: bool,
+}
+
+impl Read for LimitedByteReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let next = self.total_extracted.saturating_add(n as u64);
+        if next > self.max_extracted {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                security_err(format!(
+                    "Archive extraction exceeded maximum allowed size of {} bytes",
+                    self.max_extracted
+                )),
+            ));
+        }
+        *self.total_extracted = next;
+        Ok(n)
+    }
 }
 
 fn extract_entry_safe(
@@ -391,6 +452,8 @@ fn extract_entry_safe(
     entry: &ArchiveEntry,
     reader: &mut dyn Read,
     dest_path: &PathBuf,
+    total_extracted: &mut u64,
+    max_extracted_bytes: u64,
 ) -> Result<bool, SevenZError> {
     if entry.is_directory() && (entry.name() == "." || entry.name() == "./" || entry.name().is_empty()) {
         return Ok(true);
@@ -400,8 +463,25 @@ fn extract_entry_safe(
         validate_entry_path(dest_root, entry.name()).map_err(|e| SevenZError::Other(e.into()))?;
     if &validated != dest_path {
         return Err(SevenZError::Other(
-            format!("Archive path validation mismatch for '{}'", entry.name()).into(),
+            security_err(format!(
+                "Archive path validation mismatch for '{}'",
+                entry.name()
+            ))
+            .into(),
         ));
+    }
+
+    if !entry.is_directory() {
+        let declared_size = entry.size();
+        if total_extracted.saturating_add(declared_size) > max_extracted_bytes {
+            return Err(SevenZError::Other(
+                security_err(format!(
+                    "Archive extraction exceeded maximum allowed size of {max_extracted_bytes} bytes (entry '{}' declares {declared_size} bytes)",
+                    entry.name()
+                ))
+                .into(),
+            ));
+        }
     }
 
     if !entry.is_directory() && is_unix_symlink_entry(entry) {
@@ -414,12 +494,12 @@ fn extract_entry_safe(
                 .map_err(SevenZError::from)?;
             if raw_bytes.len() > MAX_SYMLINK_TARGET_BYTES {
                 return Err(SevenZError::Other(
-                    format!("Symlink target too long for '{}'", entry.name()).into(),
+                    security_err(format!("Symlink target too long for '{}'", entry.name())).into(),
                 ));
             }
             let target_str = String::from_utf8(raw_bytes).map_err(|_| {
                 SevenZError::Other(
-                    format!("Non-UTF-8 symlink target for '{}'", entry.name()).into(),
+                    security_err(format!("Non-UTF-8 symlink target for '{}'", entry.name())).into(),
                 )
             })?;
             let safe_target = validate_safe_relative_symlink(dest_root, dest_path, &target_str)
@@ -448,19 +528,70 @@ fn extract_entry_safe(
         }
     }
 
-    sevenz_rust2::default_entry_extract_fn(entry, reader, dest_path)
+    let mut limited_reader = LimitedByteReader {
+        inner: reader,
+        total_extracted,
+        max_extracted: max_extracted_bytes,
+        exceeded: false,
+    };
+    let result = sevenz_rust2::default_entry_extract_fn(entry, &mut limited_reader, dest_path);
+    if limited_reader.exceeded {
+        let _ = std::fs::remove_file(dest_path);
+        return Err(SevenZError::Other(
+            security_err(format!(
+                "Archive extraction exceeded maximum allowed size of {max_extracted_bytes} bytes"
+            ))
+            .into(),
+        ));
+    }
+    result
+}
+
+/// Safely extract a `.7z` archive from any `Read + Seek` source into `dest_dir`
+/// with an explicit uncompressed byte limit.
+pub fn extract_7z_reader_safe_with_limit<R: Read + Seek>(
+    reader: R,
+    dest_dir: &Path,
+    max_extracted_bytes: u64,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create extraction directory: {e}"))?;
+    let dest_root = dest_dir.to_path_buf();
+    let mut total_extracted: u64 = 0;
+
+    sevenz_rust2::decompress_with_extract_fn(reader, dest_dir, |entry, data, path| {
+        extract_entry_safe(
+            &dest_root,
+            entry,
+            data,
+            path,
+            &mut total_extracted,
+            max_extracted_bytes,
+        )
+    })
+    .map_err(|e| {
+        let msg = e.to_string();
+        if is_security_extraction_error(&msg) {
+            msg
+        } else {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("unsafe")
+                || lower.contains("traversal")
+                || lower.contains("escape")
+                || lower.contains("parent")
+                || lower.contains("symlink")
+            {
+                security_err(format!("7z extraction failed: {msg}"))
+            } else {
+                format!("7z extraction failed: {msg}")
+            }
+        }
+    })
 }
 
 /// Safely extract a `.7z` archive from any `Read + Seek` source into `dest_dir`.
 pub fn extract_7z_reader_safe<R: Read + Seek>(reader: R, dest_dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create extraction directory: {e}"))?;
-    let dest_root = dest_dir.to_path_buf();
-
-    sevenz_rust2::decompress_with_extract_fn(reader, dest_dir, |entry, data, path| {
-        extract_entry_safe(&dest_root, entry, data, path)
-    })
-    .map_err(|e| format!("7z extraction failed: {e}"))
+    extract_7z_reader_safe_with_limit(reader, dest_dir, MAX_EXTRACTED_BYTES)
 }
 
 /// Sequential `Read + Seek` view across split multi-volume archive files
@@ -817,6 +948,61 @@ mod tests {
         assert_eq!(
             std::fs::read(dest.join("dir/payload.bin")).expect("read payload"),
             payload
+        );
+    }
+
+    #[test]
+    fn extract_enforces_max_extracted_bytes_limit_and_marks_security_error() {
+        let tmp = TempDir::new("size_limit");
+        let dest = tmp.path.join("extract");
+
+        let chunk_a = vec![b'A'; 600];
+        let chunk_b = vec![b'B'; 600];
+        let archive = build_7z_in_memory(vec![
+            (file_entry("part1.bin", Some(0o100644)), Some(&chunk_a)),
+            (file_entry("part2.bin", Some(0o100644)), Some(&chunk_b)),
+        ]);
+
+        // Cumulative 1200 bytes > 1000-byte cap must fail with SECURITY_REJECTED
+        let err = extract_7z_reader_safe_with_limit(Cursor::new(archive.clone()), &dest, 1000)
+            .expect_err("must reject archive exceeding size cap");
+        assert!(
+            is_security_extraction_error(&err),
+            "size-limit rejection must be flagged as security error, got: {err}"
+        );
+        assert!(
+            err.contains("maximum allowed size"),
+            "unexpected error message: {err}"
+        );
+        assert!(!dest.join("part2.bin").exists());
+
+        // Exact cap (1200 bytes) must succeed
+        let dest_ok = tmp.path.join("extract_ok");
+        extract_7z_reader_safe_with_limit(Cursor::new(archive), &dest_ok, 1200)
+            .expect("archive within cap must succeed");
+        assert_eq!(std::fs::read(dest_ok.join("part2.bin")).unwrap(), chunk_b);
+    }
+
+    #[test]
+    fn security_errors_are_distinguished_from_corrupt_archive_errors() {
+        let tmp = TempDir::new("security_vs_format");
+        let dest = tmp.path.join("extract");
+
+        // Path traversal must be classified as security error (never fallback to system 7z)
+        let traversal = build_7z_in_memory(vec![(file_entry("../escape.txt", None), Some(b"x"))]);
+        let traversal_err = extract_7z_reader_safe(Cursor::new(traversal), &dest)
+            .expect_err("traversal must fail");
+        assert!(
+            is_security_extraction_error(&traversal_err),
+            "traversal error must be security-rejected, got: {traversal_err}"
+        );
+
+        // Random corrupt bytes must NOT be classified as security error
+        let corrupt_err = extract_7z_reader_safe(Cursor::new(b"not a valid 7z archive".to_vec()), &dest)
+            .expect_err("corrupt archive must fail");
+        assert!(
+            !is_security_extraction_error(&corrupt_err),
+            "corrupt format error must not be marked security-rejected, got: {corrupt_err}"
         );
     }
 }

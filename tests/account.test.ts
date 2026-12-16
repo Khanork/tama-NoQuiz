@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import {
   ACCOUNT_BUNDLE_SCHEMA_VERSION,
   applyAccountPreferences,
@@ -8,6 +9,10 @@ import {
 } from "@/services/account";
 import { formatSenseiMessageForModel } from "@/services/sensei";
 import { installMockBrowserStorage } from "./helpers/browser-env";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
 
 vi.mock("@/services/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/storage")>();
@@ -131,7 +136,7 @@ describe("account.ts", () => {
     });
   });
 
-  it("accepts legacy backups containing quizzes, taskModelRouting.quiz, and Sensei open_quiz actions without error", () => {
+  it("accepts legacy backups containing quizzes, taskModelRouting.quiz, and Sensei open_quiz actions without error", async () => {
     installMockBrowserStorage();
     const legacyWithQuiz = {
       ...makeLegacyBackupObject(),
@@ -184,7 +189,7 @@ describe("account.ts", () => {
     expect(validated.senseiThreads).toHaveLength(1);
 
     // Applying restored preferences persists only active routing tasks
-    applyAccountPreferences(validated.preferences);
+    await applyAccountPreferences(validated.preferences);
     const prefs = getAccountPreferences();
     expect(prefs.taskModelRouting).toEqual({
       feedback: { provider: "openrouter", model: "anthropic/claude-haiku-4.5" },
@@ -256,12 +261,20 @@ describe("account.ts", () => {
     const badWhisperThreads = makeLegacyBackupObject();
     Object.assign(badWhisperThreads.preferences, { whisperCpuThreads: -2 });
     expect(() => validateAccountBundle(badWhisperThreads)).toThrow(/missing required/i);
+
+    const overMaxVoicevoxThreads = makeLegacyBackupObject();
+    Object.assign(overMaxVoicevoxThreads.preferences, { voicevoxCpuThreads: 65 });
+    expect(() => validateAccountBundle(overMaxVoicevoxThreads)).toThrow(/missing required/i);
+
+    const overMaxWhisperThreads = makeLegacyBackupObject();
+    Object.assign(overMaxWhisperThreads.preferences, { whisperCpuThreads: 128 });
+    expect(() => validateAccountBundle(overMaxWhisperThreads)).toThrow(/missing required/i);
   });
 
-  it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", () => {
+  it("round-trips AccountPreferences including voiceInputMode, localToolsEnabled, and taskModelRouting", async () => {
     installMockBrowserStorage();
 
-    applyAccountPreferences({
+    await applyAccountPreferences({
       appLocale: "es",
       apiOnboardingDismissed: true,
       llmProvider: "local",
@@ -315,12 +328,67 @@ describe("account.ts", () => {
     });
 
     // Restoring a legacy backup without localToolsEnabled / taskModelRouting / whisperModel resets them cleanly
-    applyAccountPreferences(makeLegacyBackupObject().preferences as Parameters<typeof applyAccountPreferences>[0]);
+    await applyAccountPreferences(makeLegacyBackupObject().preferences as Parameters<typeof applyAccountPreferences>[0]);
     const afterLegacyRestore = getAccountPreferences();
     expect(afterLegacyRestore.localToolsEnabled).toBe(false);
     expect(afterLegacyRestore.taskModelRouting).toBeUndefined();
     expect(afterLegacyRestore.whisperModel).toBe("small");
     expect(afterLegacyRestore.whisperCpuThreads).toBeNull();
     expect(afterLegacyRestore.voicevoxCpuThreads).toBeNull();
+  });
+
+  it("awaits Tauri backend commands and syncs clamped CPU threads and whisperModel back to localStorage", async () => {
+    installMockBrowserStorage();
+    vi.stubGlobal("window", {
+      __TAURI_INTERNALS__: {},
+      dispatchEvent: vi.fn(),
+    });
+
+    const invokeMock = vi.mocked(invoke);
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "set_voicevox_cpu_threads") {
+        return { configured_cpu_threads: 4 };
+      }
+      if (cmd === "set_whisper_cpu_threads") {
+        return { configured_cpu_threads: 6 };
+      }
+      if (cmd === "set_whisper_model") {
+        return { selected_model_id: "small-q5_1" };
+      }
+      return undefined;
+    });
+
+    await applyAccountPreferences({
+      appLocale: "en",
+      apiOnboardingDismissed: true,
+      llmProvider: "anthropic",
+      openRouterModel: "anthropic/claude-sonnet-4",
+      displayMode: "dark",
+      ttsEngine: "voicevox",
+      ttsVoiceId: "2",
+      voicevoxCpuThreads: 32,
+      sbv2BaseUrl: "http://localhost:5001",
+      transcriptionEngine: "local",
+      whisperModel: "large-v3-turbo-q5_0",
+      whisperCpuThreads: 32,
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("set_voicevox_cpu_threads", {
+      threads: 32,
+      restartIfRunning: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("set_whisper_cpu_threads", {
+      threads: 32,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("set_whisper_model", {
+      modelId: "large-v3-turbo-q5_0",
+      autoLoad: true,
+    });
+
+    const synced = getAccountPreferences();
+    expect(synced.voicevoxCpuThreads).toBe(4);
+    expect(synced.whisperCpuThreads).toBe(6);
+    expect(synced.whisperModel).toBe("small-q5_1");
   });
 });

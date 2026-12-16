@@ -758,6 +758,10 @@ const EN_MESSAGES = {
   "feedback.languageEs": "Español",
   "feedback.languageVi": "Tiếng Việt",
   "feedback.summaryTitle": "Summary",
+  // --- F4: Credits & Task Model Routing ---
+  "settings.speechCreditTitle": "Silero VAD & whisper.cpp",
+  "settings.speechCreditDescription": "On-device voice activity detection uses Silero VAD (MIT). Local speech-to-text transcription uses whisper.cpp (MIT) via whisper-rs (Unlicense).",
+  "settings.providerLocal": "Local",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1507,6 +1511,10 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "feedback.languageEs": "Español",
   "feedback.languageVi": "Tiếng Việt",
   "feedback.summaryTitle": "Resumen",
+  // --- F4: Credits & Task Model Routing ---
+  "settings.speechCreditTitle": "Silero VAD y whisper.cpp",
+  "settings.speechCreditDescription": "La detección local de actividad de voz usa Silero VAD (MIT). La transcripción local de voz a texto usa whisper.cpp (MIT) mediante whisper-rs (Unlicense).",
+  "settings.providerLocal": "Local",
 };
 
 const MESSAGES = {
