@@ -4,6 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { JapaneseText } from "@/components/japanese/JapaneseText";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { useI18n } from "@/i18n";
@@ -49,6 +51,7 @@ export function ShadowModeScreen({
   onContextChange,
 }: ShadowModeScreenProps) {
   const { locale, t } = useI18n();
+  const [showFurigana, , toggleFurigana] = useShowFurigana();
   const pairs = useMemo(() => getShadowPairs(script), [script]);
   const [currentPairIndex, setCurrentPairIndex] = useState(0);
   const [phase, setPhase] = useState<ShadowPhase>("playing");
@@ -567,7 +570,19 @@ export function ShadowModeScreen({
         <div className="mx-auto flex min-h-full w-full max-w-2xl items-start justify-center py-4">
           <Card className="w-full">
             <CardHeader>
-              <CardTitle>{t("shadow.summaryTitle")}</CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>{t("shadow.summaryTitle")}</CardTitle>
+                <Button
+                  type="button"
+                  variant={showFurigana ? "secondary" : "outline"}
+                  size="sm"
+                  onClick={toggleFurigana}
+                  title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+                  className="h-7 px-2.5 text-xs shrink-0"
+                >
+                  ふりがな
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-5">
               <div className="grid gap-3 sm:grid-cols-4">
@@ -602,11 +617,19 @@ export function ShadowModeScreen({
                         <div className="space-y-2 text-sm leading-relaxed">
                           <p>
                             <span className="font-medium">{assistantLabel}:</span>{" "}
-                            {pair.assistant.text}
+                            <JapaneseText
+                              text={pair.assistant.text}
+                              showFurigana={showFurigana}
+                              sourceSession="shadow"
+                            />
                           </p>
                           <p>
                             <span className="font-medium">{t("shadow.yourLine")}:</span>{" "}
-                            {pair.user.text}
+                            <JapaneseText
+                              text={pair.user.text}
+                              showFurigana={showFurigana}
+                              sourceSession="shadow"
+                            />
                           </p>
                           {attempt?.manualAdvance ? (
                             <p className="text-muted-foreground">{t("shadow.summarySkippedLine")}</p>
@@ -615,12 +638,20 @@ export function ShadowModeScreen({
                               {attempt.transcript && (
                                 <p>
                                   <span className="font-medium text-foreground">{t("shadow.youSaidLabel")}:</span>{" "}
-                                  {attempt.transcript}
+                                  <JapaneseText
+                                    text={attempt.transcript}
+                                    showFurigana={showFurigana}
+                                    sourceSession="shadow"
+                                  />
                                 </p>
                               )}
                               <p>
                                 <span className="font-medium text-foreground">{t("shadow.tryInsteadLabel")}:</span>{" "}
-                                {pair.user.text}
+                                <JapaneseText
+                                  text={pair.user.text}
+                                  showFurigana={showFurigana}
+                                  sourceSession="shadow"
+                                />
                               </p>
                             </div>
                           ) : null}
@@ -678,18 +709,30 @@ export function ShadowModeScreen({
           <Badge variant="accent">
             {t("shadow.progressLabel", { current: currentPairIndex + 1, total: pairs.length })}
           </Badge>
-          <label className="ml-auto inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium">
-            <input
-              type="checkbox"
-              className="size-4"
-              checked={showTranslations}
-              onChange={(event) => setShowTranslations(event.target.checked)}
-            />
-            <span>{t("shadow.showTranslations")}</span>
-            {showTranslations && isTranslatingAll && (
-              <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-            )}
-          </label>
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              type="button"
+              variant={showFurigana ? "secondary" : "outline"}
+              size="sm"
+              onClick={toggleFurigana}
+              title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+              className="h-8 rounded-full px-3 text-xs"
+            >
+              ふりがな
+            </Button>
+            <label className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium">
+              <input
+                type="checkbox"
+                className="size-4"
+                checked={showTranslations}
+                onChange={(event) => setShowTranslations(event.target.checked)}
+              />
+              <span>{t("shadow.showTranslations")}</span>
+              {showTranslations && isTranslatingAll && (
+                <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+              )}
+            </label>
+          </div>
           {(vadError || error) && (
             <span className="text-xs text-destructive">{vadError || error}</span>
           )}
@@ -718,7 +761,13 @@ export function ShadowModeScreen({
             </div>
           </CardHeader>
           <CardContent className="space-y-2 px-4 pb-4 pt-0">
-            <p className="text-base leading-relaxed sm:text-lg">{currentPair.assistant.text}</p>
+            <p className="text-base sm:text-lg">
+              <JapaneseText
+                text={currentPair.assistant.text}
+                showFurigana={showFurigana}
+                sourceSession="shadow"
+              />
+            </p>
             {showTranslations && assistantTranslation && (
               <div className="rounded-md bg-muted/25 px-3 py-2 text-sm leading-relaxed text-muted-foreground">
                 <p>
@@ -747,7 +796,13 @@ export function ShadowModeScreen({
             <CardTitle className="text-base">{t("shadow.yourLine")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2.5 px-4 pb-4 pt-0">
-            <p className="text-lg font-medium leading-relaxed sm:text-xl">{currentPair.user.text}</p>
+            <p className="text-lg font-medium sm:text-xl">
+              <JapaneseText
+                text={currentPair.user.text}
+                showFurigana={showFurigana}
+                sourceSession="shadow"
+              />
+            </p>
             {currentPair.user.reading && currentPair.user.reading.trim() !== currentPair.user.text.trim() && (
               <div className="rounded-md bg-muted/25 px-3 py-2 text-sm leading-relaxed text-muted-foreground">
                 <p>

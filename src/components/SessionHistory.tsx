@@ -11,8 +11,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { Toast } from "@/components/ui/toast";
+import { FeedbackContent } from "@/components/feedback/FeedbackContent";
+import { JapaneseText } from "@/components/japanese/JapaneseText";
+import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useI18n } from "@/i18n";
 import { getPendingOngoingChatMessages } from "@/lib/ongoing-chat-pending";
 import { emitDataChanged } from "@/services/app-events";
@@ -606,23 +608,40 @@ function ConversationPanel({
   onCopy?: () => void;
 }) {
   const { t } = useI18n();
+  const [showFurigana, , toggleFurigana] = useShowFurigana();
 
   return (
     <div className="space-y-3">
-      {onCopy && (
-        <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          type="button"
+          variant={showFurigana ? "secondary" : "outline"}
+          size="sm"
+          onClick={toggleFurigana}
+          title={showFurigana ? t("furigana.hide") : t("furigana.show")}
+          className="h-7 px-2.5 text-xs shrink-0"
+        >
+          ふりがな
+        </Button>
+        {onCopy && (
           <Button variant="outline" size="sm" onClick={onCopy} className="h-7 text-xs shrink-0">
             <Copy className="size-3.5" />
             {t("common.copy")}
           </Button>
-        </div>
-      )}
-      <ConversationView messages={messages} />
+        )}
+      </div>
+      <ConversationView messages={messages} showFurigana={showFurigana} />
     </div>
   );
 }
 
-function ConversationView({ messages }: { messages: Message[] }) {
+function ConversationView({
+  messages,
+  showFurigana,
+}: {
+  messages: Message[];
+  showFurigana: boolean;
+}) {
   const { t } = useI18n();
   if (messages.length === 0) {
     return (
@@ -647,7 +666,13 @@ function ConversationView({ messages }: { messages: Message[] }) {
             }`}
             style={{ overflowWrap: "anywhere" }}
           >
-            <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+            <p className="whitespace-pre-wrap">
+              <JapaneseText
+                text={msg.content}
+                showFurigana={showFurigana}
+                sourceSession="history"
+              />
+            </p>
             <p
               className={`text-[10px] mt-1 ${
                 msg.role === "user" ? "text-primary-foreground/60" : "text-muted-foreground"
@@ -780,152 +805,17 @@ function FeedbackView({
     );
   }
 
-  const hasGrammar = feedback.grammar_points.length > 0;
-  const hasVocab = feedback.vocabulary.length > 0;
-  const hasFluency = feedback.fluency_notes.length > 0;
-
   return (
-    <div className="space-y-5">
-      {feedback.summary.topics_covered.length > 0 && (
-        <div>
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
-            {t("feedback.topicsCovered")}
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {feedback.summary.topics_covered.map((topic, i) => (
-              <Badge key={i} variant="outline" className="text-xs">
-                {topic}
-              </Badge>
-            ))}
-          </div>
-        </div>
+    <FeedbackContent
+      feedback={feedback}
+      variant="compact"
+      isWordAdded={(vocab) => addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))}
+      onAddToSRS={handleAddToSRS}
+      onAddAllToSRS={handleAddAllToSRS}
+      allWordsAdded={feedback.vocabulary.every((vocab) =>
+        addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))
       )}
-
-      {feedback.summary.next_session_hint && (
-        <div>
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">
-            {t("feedback.nextTime")}
-          </p>
-          <p className="text-sm">{feedback.summary.next_session_hint}</p>
-        </div>
-      )}
-
-      {hasGrammar && (
-        <div>
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
-            {t("feedback.grammarPoints")}
-          </p>
-          <div className="space-y-3">
-            {feedback.grammar_points.map((point, i) => (
-              <div key={i} className="rounded-lg bg-muted/50 p-3 space-y-1.5">
-                <div className="flex items-start gap-2">
-                  <span className="text-destructive text-sm mt-0.5 shrink-0">✗</span>
-                  <p className="text-sm">{point.issue}</p>
-                </div>
-                <div className="flex items-start gap-2">
-                  <span className="text-success text-sm mt-0.5 shrink-0">✓</span>
-                  <p className="text-sm font-medium">{point.correction}</p>
-                </div>
-                <p className="text-xs text-muted-foreground pl-5">
-                  {point.explanation}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {hasVocab && (
-        <>
-          {hasGrammar && <Separator />}
-          <div>
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                {t("feedback.vocabulary")} ({feedback.vocabulary.length})
-              </p>
-              {feedback.vocabulary.length > 1 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleAddAllToSRS()}
-                  disabled={feedback.vocabulary.every((vocab) =>
-                    addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))
-                  )}
-                  className="h-7 text-xs shrink-0"
-                >
-                  {feedback.vocabulary.every((vocab) =>
-                    addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))
-                  )
-                    ? t("feedback.allAdded")
-                    : t("feedback.addAllToSrs")}
-                </Button>
-              )}
-            </div>
-            <div className="space-y-2">
-              {feedback.vocabulary.map((vocab, i) => (
-                <div key={i} className="rounded-lg bg-muted/50 p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline gap-2 flex-wrap">
-                        <span className="text-base font-medium">{vocab.word}</span>
-                        {vocab.reading && vocab.reading !== vocab.word && (
-                          <span className="text-sm text-muted-foreground">{vocab.reading}</span>
-                        )}
-                        <span className="text-sm">— {vocab.meaning}</span>
-                      </div>
-                      {vocab.example && (
-                        <p className="text-xs text-muted-foreground mt-1 italic">
-                          {vocab.example}
-                        </p>
-                      )}
-                    </div>
-                    <Button
-                      variant={
-                        addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))
-                          ? "ghost"
-                          : "outline"
-                      }
-                      size="sm"
-                      className="shrink-0"
-                      onClick={() => void handleAddToSRS(i)}
-                      disabled={addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))}
-                    >
-                      {addedWords.has(getFeedbackVocabKey(vocab.word, vocab.meaning))
-                        ? t("feedback.added")
-                        : t("feedback.addToSrs")}
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </>
-      )}
-
-      {hasFluency && (
-        <>
-          {(hasGrammar || hasVocab) && <Separator />}
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
-              {t("feedback.fluencyNotes")}
-            </p>
-            <ul className="space-y-1.5">
-              {feedback.fluency_notes.map((note, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm">
-                  <span className="text-muted-foreground mt-0.5 shrink-0">•</span>
-                  <span>{note}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </>
-      )}
-
-      {!hasGrammar && !hasVocab && !hasFluency && (
-        <p className="text-sm text-muted-foreground text-center py-2">
-          {t("common.none")}
-        </p>
-      )}
-    </div>
+      sourceSession="history-feedback"
+    />
   );
 }

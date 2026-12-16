@@ -203,15 +203,15 @@ export function JapaneseText({
         })}
       </span>
 
-      {interactive && (
+      {interactive && lookupState && (
         <WordLookupDialog
-          open={lookupState !== null}
+          open={true}
           onOpenChange={(open) => {
             if (!open) setLookupState(null);
           }}
-          initialQuery={lookupState?.query ?? ""}
-          readingHint={lookupState?.readingHint ?? null}
-          sentenceContext={lookupState?.sentenceContext ?? ""}
+          initialQuery={lookupState.query}
+          readingHint={lookupState.readingHint}
+          sentenceContext={lookupState.sentenceContext}
           sourceSession={sourceSession}
         />
       )}

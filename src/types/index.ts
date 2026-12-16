@@ -120,6 +120,7 @@ export interface GrammarPoint {
   issue: string;
   correction: string;
   explanation: string;
+  possible_asr_error?: boolean;
 }
 
 export interface SessionFeedback {
@@ -288,6 +289,7 @@ export interface AccountPreferences {
   voiceInputMode?: "automatic" | "push-to-talk";
   audioInputDevice?: string | null;
   voiceTranscriptReview?: VoiceTranscriptReviewMode;
+  feedbackLanguage?: FeedbackLanguage;
 }
 
 export interface AccountBundleV1 {
@@ -460,3 +462,5 @@ export interface AsrConfidence {
 }
 
 export type VoiceTranscriptReviewMode = "off" | "low-confidence" | "always";
+// --- F2: Feedback language ---
+export type FeedbackLanguage = "auto" | "en" | "es" | "vi";

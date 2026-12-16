@@ -749,6 +749,15 @@ const EN_MESSAGES = {
   "audioWarning.deviceErrorTitle": "Microphone connection issue",
   "audioWarning.deviceErrorDescription": "Check your microphone connection or select another input in Settings. Avoid Bluetooth hands-free (HFP) mode if audio drops.",
   "audioWarning.dismiss": "Dismiss",
+  // --- F2: Feedback quality, language & furigana ---
+  "feedback.aiDisclaimer": "AI feedback may contain mistakes. Double-check grammar notes when in doubt.",
+  "feedback.possibleAsrError": "Possible mic/recognition error",
+  "feedback.languageLabel": "Feedback language",
+  "feedback.languageAuto": "Auto (App language)",
+  "feedback.languageEn": "English",
+  "feedback.languageEs": "Español",
+  "feedback.languageVi": "Tiếng Việt",
+  "feedback.summaryTitle": "Summary",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1489,6 +1498,15 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "audioWarning.deviceErrorTitle": "Problema con el micrófono",
   "audioWarning.deviceErrorDescription": "Revisa la conexión de tu micrófono o elige otro dispositivo en Ajustes. Evita el modo manos libres Bluetooth (HFP) si el audio se corta.",
   "audioWarning.dismiss": "Ocultar",
+  // --- F2: Feedback quality, language & furigana ---
+  "feedback.aiDisclaimer": "El feedback de la IA puede contener errores. Verifica las notas gramaticales si tienes dudas.",
+  "feedback.possibleAsrError": "Posible error de micrófono/reconocimiento",
+  "feedback.languageLabel": "Idioma del feedback",
+  "feedback.languageAuto": "Automático (idioma de la app)",
+  "feedback.languageEn": "English",
+  "feedback.languageEs": "Español",
+  "feedback.languageVi": "Tiếng Việt",
+  "feedback.summaryTitle": "Resumen",
 };
 
 const MESSAGES = {

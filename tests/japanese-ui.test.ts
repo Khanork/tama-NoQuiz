@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { I18nProvider } from "@/i18n";
+import { FeedbackContent } from "@/components/feedback/FeedbackContent";
+import { JapaneseText } from "@/components/japanese/JapaneseText";
 import { getShowFurigana, setShowFurigana } from "@/services/app-config";
 import {
   DICTIONARY_AI_DISCLAIMER_VI,
@@ -212,5 +217,52 @@ describe("Phase 3.1.2 — Furigana, dictionary lookup, and Vietnamese gloss tran
     expect(third.fromCache).toBe(false);
     expect(third.model).toBe("local:gemma4:e4b");
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("lazy-mounts WordLookupDialog in JapaneseText and renders FeedbackContent topics pills, disclaimer, and ASR badge", () => {
+    installMockBrowserStorage();
+    localStorage.setItem("tama_app_locale", "en");
+
+    // JapaneseText without click must not mount any WordLookupDialog markup
+    const textHtml = renderToStaticMarkup(
+      createElement(JapaneseText, { text: "日本語のテスト", showFurigana: true, interactive: true })
+    );
+    expect(textHtml).toContain("日本語のテスト");
+    expect(textHtml).not.toContain('role="dialog"');
+
+    // FeedbackContent renders topics_covered as ul/li with sr-only comma separator, AI disclaimer, and possible_asr_error badge
+    const feedbackHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(FeedbackContent, {
+          feedback: {
+            grammar_points: [
+              {
+                issue: "橋を食べました",
+                correction: "箸を使いました",
+                explanation: "Possible speech recognition mismatch.",
+                possible_asr_error: true,
+              },
+            ],
+            vocabulary: [],
+            fluency_notes: ["Good pacing."],
+            summary: {
+              topics_covered: ["weather", "weekend plans", "movies"],
+              performance_rating: "good",
+              next_session_hint: "Keep practicing!",
+            },
+          },
+          variant: "cards",
+        })
+      )
+    );
+
+    expect(feedbackHtml).toContain("<ul");
+    expect(feedbackHtml).toContain("<li");
+    expect(feedbackHtml).toContain('<span class="sr-only">, </span>');
+    expect(feedbackHtml).toContain("AI feedback may contain mistakes");
+    expect(feedbackHtml).toContain("Possible mic/recognition error");
+    expect(feedbackHtml).toContain("ふりがな");
   });
 });

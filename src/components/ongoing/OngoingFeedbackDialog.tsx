@@ -1,9 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
@@ -12,6 +9,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { FeedbackContent } from "@/components/feedback/FeedbackContent";
 import { useI18n } from "@/i18n";
 import { generateFeedback } from "@/services/claude";
 import { FeedbackParseError, parseFeedbackResponse } from "@/services/feedback-parser";
@@ -35,12 +33,6 @@ interface OngoingFeedbackDialogProps {
   chatPersona: string;
   onFeedbackGenerated: () => void;
 }
-
-const RATING_CONFIG = {
-  needs_work: { label: "Needs Work", variant: "destructive" as const },
-  good: { label: "Good", variant: "default" as const },
-  excellent: { label: "Excellent", variant: "secondary" as const },
-};
 
 export function OngoingFeedbackDialog({
   open,
@@ -233,140 +225,17 @@ export function OngoingFeedbackDialog({
           )}
 
           {feedback && (
-            <>
-              {/* Summary */}
-              <Card>
-                <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between">
-                    <CardTitle className="text-base">Summary</CardTitle>
-                    <Badge variant={RATING_CONFIG[feedback.summary.performance_rating].variant} className="text-xs">
-                      {RATING_CONFIG[feedback.summary.performance_rating].label}
-                    </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  {feedback.summary.topics_covered.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {feedback.summary.topics_covered.map((topic, i) => (
-                        <Badge key={i} variant="outline" className="text-xs">
-                          {topic}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  {feedback.summary.next_session_hint && (
-                    <p className="text-sm text-muted-foreground">
-                      {feedback.summary.next_session_hint}
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Grammar Points */}
-              {feedback.grammar_points.length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base">Grammar Points</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {feedback.grammar_points.map((point, i) => (
-                      <div key={i}>
-                        {i > 0 && <Separator className="mb-3" />}
-                        <div className="space-y-1">
-                          <div className="flex items-start gap-2">
-                            <span className="text-destructive line-through text-sm shrink-0">✗</span>
-                            <p className="text-sm">{point.issue}</p>
-                          </div>
-                          <div className="flex items-start gap-2">
-                            <span className="text-success text-sm shrink-0">✓</span>
-                            <p className="text-sm font-medium">{point.correction}</p>
-                          </div>
-                          <p className="text-xs text-muted-foreground pl-5">
-                            {point.explanation}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-              )}
-
-              {/* Vocabulary */}
-              {feedback.vocabulary.length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="text-base">Vocabulary</CardTitle>
-                      {feedback.vocabulary.length > 1 && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={handleAddAllToSRS}
-                          disabled={feedback.vocabulary.every((v) => addedWords.has(v.word))}
-                        >
-                          {feedback.vocabulary.every((v) => addedWords.has(v.word))
-                            ? "All Added"
-                            : "Add All to SRS"}
-                        </Button>
-                      )}
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-2">
-                    {feedback.vocabulary.map((vocab, i) => (
-                      <div
-                        key={i}
-                        className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-muted/50"
-                      >
-                        <div className="space-y-0.5 min-w-0 flex-1">
-                          <div className="flex items-baseline gap-2 flex-wrap">
-                            <span className="text-base font-medium">{vocab.word}</span>
-                            {vocab.reading && vocab.reading !== vocab.word && (
-                              <span className="text-sm text-muted-foreground">
-                                {vocab.reading}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-sm">{vocab.meaning}</p>
-                          {vocab.example && (
-                            <p className="text-xs text-muted-foreground italic">
-                              {vocab.example}
-                            </p>
-                          )}
-                        </div>
-                        <Button
-                          variant={addedWords.has(vocab.word) ? "ghost" : "outline"}
-                          size="sm"
-                          className="shrink-0"
-                          onClick={() => handleAddToSRS(i)}
-                          disabled={addedWords.has(vocab.word)}
-                        >
-                          {addedWords.has(vocab.word) ? "Added ✓" : "+ SRS"}
-                        </Button>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-              )}
-
-              {/* Fluency Notes */}
-              {feedback.fluency_notes.length > 0 && (
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base">Fluency Notes</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ul className="space-y-1.5">
-                      {feedback.fluency_notes.map((note, i) => (
-                        <li key={i} className="flex items-start gap-2 text-sm">
-                          <span className="text-muted-foreground shrink-0">•</span>
-                          <span>{note}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </CardContent>
-                </Card>
-              )}
-            </>
+            <FeedbackContent
+              feedback={feedback}
+              variant="cards"
+              isWordAdded={(vocab) => addedWords.has(vocab.word)}
+              onAddToSRS={handleAddToSRS}
+              onAddAllToSRS={handleAddAllToSRS}
+              allWordsAdded={feedback.vocabulary.every((v) => addedWords.has(v.word))}
+              showLanguageControl
+              onFeedbackLanguageChange={() => setGenerated(false)}
+              sourceSession="ongoing-feedback"
+            />
           )}
         </div>
       </DialogContent>
