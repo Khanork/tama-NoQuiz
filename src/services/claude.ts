@@ -29,6 +29,7 @@ import { SentenceStreamSplitter } from "@/lib/sentence-stream";
 import { consumeSSEStream, isAbortError } from "@/services/sse-parser";
 import { deleteSecret, getCachedSecret, saveSecret } from "@/services/secrets";
 import { getFeedbackLanguage, resolveFeedbackLanguage } from "@/services/app-config";
+import { isTauriRuntime, japaneseToHiragana } from "@/services/japanese";
 
 export { isAbortError };
 import {
@@ -2220,9 +2221,8 @@ const SHADOW_SCRIPT_RESPONSE_SCHEMA: JsonSchemaRequest = {
             speaker: { type: "string", enum: ["assistant", "user"] },
             speaker_label: { type: "string" },
             text: { type: "string" },
-            reading: { type: "string" },
           },
-          required: ["speaker", "speaker_label", "text", "reading"],
+          required: ["speaker", "speaker_label", "text"],
           additionalProperties: false,
         },
       },
@@ -2388,8 +2388,8 @@ export async function generateShadowScript(
 Output schema:
 {
   "turns": [
-    { "speaker": "assistant", "speaker_label": "short speaker label", "text": "Japanese line", "reading": "hiragana reading of the full line" },
-    { "speaker": "user", "speaker_label": "short speaker label", "text": "Japanese line the learner should say", "reading": "hiragana reading of the full line" }
+    { "speaker": "assistant", "speaker_label": "short speaker label", "text": "Japanese line" },
+    { "speaker": "user", "speaker_label": "short speaker label", "text": "Japanese line the learner should say" }
   ],
   "focus_phrases": ["useful Japanese phrase 1", "useful Japanese phrase 2"]
 }
@@ -2399,8 +2399,6 @@ Rules:
 - The first turn must always be the assistant.
 - ${getShadowTurnCountInstruction(responseLength)}
 - Every "text" value must be natural Japanese only. No romaji, no translations, no explanations.
-- Every turn must include a "reading" value written entirely in hiragana for the full line.
-- The "reading" must match the Japanese text exactly in meaning and order, but with kanji converted to hiragana.
 - Every turn must include a concise "speaker_label" value for the current speaker.
 - Keep speaker_label short and consistent across the script, for example "ユキさん", "店員さん", "医者", or "あなた".
 - Keep the dialogue practical, repeatable, and suitable for speaking drills.
@@ -2503,13 +2501,30 @@ Objectives: ${scenario.objectives.join(", ")}${customBlock}${personalContextBloc
   }));
 
   const assistantSpeakerLabel = inferAssistantSpeakerLabel(scenario, normalizedTurns);
-  const hydratedTurns = normalizedTurns.map((turn) => ({
-    ...turn,
-    reading: turn.reading?.trim() || turn.text,
-    speakerLabel:
-      turn.speakerLabel?.trim() ||
-      (turn.speaker === "assistant" ? assistantSpeakerLabel : "You"),
-  }));
+  const canGenerateOfflineReadings = isTauriRuntime();
+  const hydratedTurns = await Promise.all(
+    normalizedTurns.map(async (turn) => {
+      let offlineReading: string | undefined;
+      if (canGenerateOfflineReadings) {
+        try {
+          const converted = (await japaneseToHiragana(turn.text)).trim();
+          if (converted) {
+            offlineReading = converted;
+          }
+        } catch (err) {
+          console.warn("Offline Lindera hiragana conversion failed for shadow turn:", err);
+        }
+      }
+
+      return {
+        ...turn,
+        reading: offlineReading || turn.reading?.trim() || turn.text,
+        speakerLabel:
+          turn.speakerLabel?.trim() ||
+          (turn.speaker === "assistant" ? assistantSpeakerLabel : "You"),
+      };
+    })
+  );
 
   const focusPhrases = Array.isArray(data.focus_phrases)
     ? data.focus_phrases
