@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
@@ -15,10 +15,53 @@ const SELECTED_MODEL_FILE: &str = "selected_model.txt";
 const WHISPER_CPU_THREADS_FILE: &str = "cpu_num_threads.txt";
 const MAX_DIAGNOSTIC_ENTRIES: usize = 25;
 const MAX_INITIAL_PROMPT_CHARS: usize = 240;
-/// Minimum RMS energy for 16 kHz mono f32 PCM to be treated as non-silent speech.
+/// Minimum active-frame RMS energy for 16 kHz mono f32 PCM to be treated as non-silent speech.
 pub const MIN_SPEECH_RMS: f32 = 0.002;
+/// Frame size (32 ms at 16 kHz, matching Silero VAD) for active-speech RMS gating.
+const ACTIVE_RMS_FRAME_SAMPLES: usize = 512;
+/// Minimum number of active frames required to pass the RMS gate (3 × 32 ms = 96 ms),
+/// matching VAD `ONSET_FRAMES` so single-frame clicks cannot pass while silence padding
+/// does not dilute quiet utterances.
+const ACTIVE_RMS_MIN_FRAMES: usize = 3;
 /// Skip Whisper segments whose `no_speech_probability` meets or exceeds this threshold.
 pub const MAX_SEGMENT_NO_SPEECH_PROB: f32 = 0.70;
+
+/// Average grouped-span log-probability below which ASR output is flagged as low confidence.
+pub const ASR_LOW_CONFIDENCE_AVG_LOGPROB: f32 = -0.65;
+/// Minimum grouped-span probability below which ASR output is flagged as low confidence.
+pub const ASR_LOW_CONFIDENCE_MIN_TOKEN_PROB: f32 = 0.35;
+/// Grouped-span probability threshold below which a span is included in `low_confidence_spans`.
+pub const ASR_LOW_CONFIDENCE_SPAN_PROB: f32 = 0.45;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrTokenSpan {
+    pub text: String,
+    pub prob: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrConfidence {
+    pub avg_logprob: f32,
+    pub min_token_prob: f32,
+    pub no_speech_prob: f32,
+    pub low_confidence: bool,
+    pub low_confidence_spans: Vec<AsrTokenSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TranscriptionResult {
+    pub text: String,
+    pub confidence: Option<AsrConfidence>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RawTokenPiece {
+    pub token_id: i32,
+    pub bytes: Vec<u8>,
+    pub prob: f32,
+}
 
 pub fn pcm_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -32,6 +75,135 @@ pub fn pcm_rms(samples: &[f32]) -> f32 {
         })
         .sum();
     (sum_sq / samples.len() as f64).sqrt() as f32
+}
+
+/// Compute active-speech RMS across 32 ms frames so 384 ms pre-roll and 800-2000 ms
+/// trailing silence do not dilute short or quiet utterances. Uses the 3rd-loudest
+/// 32 ms frame (96 ms sustained energy) to reject single-frame clicks while preserving
+/// genuine quiet speech.
+pub fn pcm_active_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    if samples.len() < ACTIVE_RMS_FRAME_SAMPLES * ACTIVE_RMS_MIN_FRAMES {
+        return pcm_rms(samples);
+    }
+
+    let mut frame_rms: Vec<f32> = samples
+        .chunks_exact(ACTIVE_RMS_FRAME_SAMPLES)
+        .map(pcm_rms)
+        .collect();
+
+    if frame_rms.len() < ACTIVE_RMS_MIN_FRAMES {
+        return pcm_rms(samples);
+    }
+
+    frame_rms.sort_by(|a, b| b.total_cmp(a));
+    frame_rms[ACTIVE_RMS_MIN_FRAMES - 1]
+}
+
+/// Compute `AsrConfidence` from raw Whisper token pieces, skipping special tokens
+/// (`token_id >= token_eot`) and grouping incomplete UTF-8 multi-byte sequences into
+/// complete UTF-8 spans using conservative `min` probability so trailing UTF-8
+/// continuation bytes (`p ≈ 0.99`) never inflate confidence.
+pub fn compute_asr_confidence(
+    tokens: &[RawTokenPiece],
+    token_eot: i32,
+    no_speech_prob: f32,
+) -> Option<AsrConfidence> {
+    let mut spans: Vec<AsrTokenSpan> = Vec::new();
+    let mut pending_bytes: Vec<u8> = Vec::new();
+    let mut pending_probs: Vec<f32> = Vec::new();
+
+    let flush_span = |bytes: &mut Vec<u8>, probs: &mut Vec<f32>, out: &mut Vec<AsrTokenSpan>| {
+        if bytes.is_empty() || probs.is_empty() {
+            bytes.clear();
+            probs.clear();
+            return;
+        }
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let span_prob = probs
+            .iter()
+            .copied()
+            .fold(1.0_f32, f32::min)
+            .clamp(1e-6, 1.0);
+        if !text.is_empty() {
+            out.push(AsrTokenSpan {
+                text,
+                prob: span_prob,
+            });
+        }
+        bytes.clear();
+        probs.clear();
+    };
+
+    for piece in tokens {
+        if piece.token_id >= token_eot || piece.bytes.is_empty() {
+            continue;
+        }
+        let clamped_prob = if piece.prob.is_finite() {
+            piece.prob.clamp(1e-6, 1.0)
+        } else {
+            1e-6
+        };
+        pending_bytes.extend_from_slice(&piece.bytes);
+        pending_probs.push(clamped_prob);
+
+        match std::str::from_utf8(&pending_bytes) {
+            Ok(_) => flush_span(&mut pending_bytes, &mut pending_probs, &mut spans),
+            Err(err) => {
+                if err.error_len().is_some() {
+                    // Truly invalid UTF-8 byte sequence (not just incomplete tail): flush lossily.
+                    flush_span(&mut pending_bytes, &mut pending_probs, &mut spans);
+                }
+            }
+        }
+    }
+    flush_span(&mut pending_bytes, &mut pending_probs, &mut spans);
+
+    // Filter out pure-whitespace spans when computing confidence metrics.
+    let scored_spans: Vec<&AsrTokenSpan> = spans
+        .iter()
+        .filter(|span| !span.text.trim().is_empty())
+        .collect();
+
+    if scored_spans.is_empty() {
+        return None;
+    }
+
+    let mut sum_logprob = 0.0_f64;
+    let mut min_token_prob = 1.0_f32;
+    let mut low_confidence_spans: Vec<AsrTokenSpan> = Vec::new();
+
+    for span in &scored_spans {
+        let p = span.prob.clamp(1e-6, 1.0);
+        sum_logprob += (p as f64).ln();
+        if p < min_token_prob {
+            min_token_prob = p;
+        }
+        if p < ASR_LOW_CONFIDENCE_SPAN_PROB {
+            low_confidence_spans.push(AsrTokenSpan {
+                text: span.text.trim().to_string(),
+                prob: p,
+            });
+        }
+    }
+
+    let avg_logprob = (sum_logprob / scored_spans.len() as f64) as f32;
+    let low_confidence = avg_logprob < ASR_LOW_CONFIDENCE_AVG_LOGPROB
+        || min_token_prob < ASR_LOW_CONFIDENCE_MIN_TOKEN_PROB;
+
+    Some(AsrConfidence {
+        avg_logprob,
+        min_token_prob,
+        no_speech_prob: if no_speech_prob.is_finite() {
+            no_speech_prob.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        low_confidence,
+        low_confidence_spans,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +269,7 @@ struct LoadedModelMeta {
 struct LoadedWhisper {
     model_id: String,
     backend: String,
-    _context: WhisperContext,
+    context: WhisperContext,
     state: WhisperState,
 }
 
@@ -397,7 +569,7 @@ fn load_whisper_bundle(path: &Path, model_id: &str) -> Result<LoadedWhisper, Str
     Ok(LoadedWhisper {
         model_id: model_id.to_string(),
         backend,
-        _context: context,
+        context,
         state,
     })
 }
@@ -1027,25 +1199,51 @@ pub fn is_prompt_echo_hallucination(output: &str, initial_prompt: Option<&str>) 
         return true;
     }
 
-    // 2. Output is a substantial contiguous substring/prefix of the prompt
+    // 2. Output is a substantial prefix of the prompt (e.g. Whisper stopped halfway through echoing the header)
     if out_len >= 4
-        && norm_prompt.contains(&norm_out)
+        && norm_prompt.starts_with(&norm_out)
         && (out_len as f64 / prompt_len as f64) >= 0.55
     {
         return true;
     }
 
-    // 3. Near-match echo of the full prompt (e.g. 1-2 character variation)
-    if out_len >= 4 && char_levenshtein_similarity(&norm_out, &norm_prompt) >= 0.72 {
-        return true;
+    let prompt_sections: Vec<String> = prompt_raw
+        .split(['。', '\n'])
+        .map(normalize_for_prompt_compare)
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+
+    // If the learner spoke a single non-leading sentence/focus phrase from the prompt
+    // (even if it contains commas like "すみません、アイスコーヒーをひとつください。"),
+    // do not treat it as a prompt-echo hallucination.
+    if prompt_sections.len() >= 2
+        && prompt_sections[1..]
+            .iter()
+            .any(|section| *section == norm_out)
+    {
+        return false;
     }
 
-    // 4. Output is solely a concatenation of 2+ distinct prompt clauses/terms
     let prompt_terms: Vec<String> = prompt_raw
         .split(['。', '、', '\n', ','])
         .map(normalize_for_prompt_compare)
         .filter(|t| t.chars().count() >= 2)
         .collect();
+
+    let matches_single_non_leading_term = prompt_terms.len() >= 2
+        && prompt_terms[1..]
+            .iter()
+            .any(|term| *term == norm_out);
+
+    // 3. Near-match echo of the full prompt (e.g. 1-2 character variation)
+    if out_len >= 4
+        && !matches_single_non_leading_term
+        && char_levenshtein_similarity(&norm_out, &norm_prompt) >= 0.72
+    {
+        return true;
+    }
+
+    // 4. Output is solely a concatenation of 2+ distinct prompt clauses/terms
     if prompt_terms.len() >= 2 {
         let mut remaining = norm_out.clone();
         let mut matched_terms = 0usize;
@@ -1064,11 +1262,19 @@ pub fn is_prompt_echo_hallucination(output: &str, initial_prompt: Option<&str>) 
 }
 
 /// Filter common Whisper Japanese hallucinations, collapse consecutive exact
-/// duplicate sentences, and reject outputs that echo `initial_prompt`.
-pub fn filter_whisper_hallucination_with_prompt(
+/// duplicate sentences, and optionally reject outputs that echo `initial_prompt`.
+/// Pass `allow_prompt_match = true` (e.g. in Shadow Mode) when the learner is
+/// intentionally speaking phrases that appear in `initial_prompt`.
+pub fn filter_whisper_hallucination_with_options(
     raw: &str,
     initial_prompt: Option<&str>,
+    allow_prompt_match: bool,
 ) -> String {
+    let prompt_for_echo = if allow_prompt_match {
+        None
+    } else {
+        initial_prompt
+    };
     let cleaned = strip_bracketed_non_speech(raw);
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || strip_edge_punctuation(trimmed).is_empty() {
@@ -1076,7 +1282,7 @@ pub fn filter_whisper_hallucination_with_prompt(
     }
 
     if is_known_hallucination_phrase(trimmed)
-        || is_prompt_echo_hallucination(trimmed, initial_prompt)
+        || is_prompt_echo_hallucination(trimmed, prompt_for_echo)
     {
         return String::new();
     }
@@ -1087,7 +1293,7 @@ pub fn filter_whisper_hallucination_with_prompt(
 
     for sentence in sentences {
         if is_known_hallucination_phrase(&sentence)
-            || is_prompt_echo_hallucination(&sentence, initial_prompt)
+            || is_prompt_echo_hallucination(&sentence, prompt_for_echo)
         {
             continue;
         }
@@ -1108,12 +1314,21 @@ pub fn filter_whisper_hallucination_with_prompt(
 
     let joined = kept.join("");
     if strip_edge_punctuation(&joined).is_empty()
-        || is_prompt_echo_hallucination(&joined, initial_prompt)
+        || is_prompt_echo_hallucination(&joined, prompt_for_echo)
     {
         String::new()
     } else {
         joined
     }
+}
+
+/// Filter common Whisper Japanese hallucinations, collapse consecutive exact
+/// duplicate sentences, and reject outputs that echo `initial_prompt`.
+pub fn filter_whisper_hallucination_with_prompt(
+    raw: &str,
+    initial_prompt: Option<&str>,
+) -> String {
+    filter_whisper_hallucination_with_options(raw, initial_prompt, false)
 }
 
 /// Filter common Whisper Japanese hallucinations and collapse consecutive exact
@@ -1123,13 +1338,14 @@ pub fn filter_whisper_hallucination(raw: &str) -> String {
 }
 
 /// Transcribe 16 kHz mono f32 PCM audio directly in Rust using the pre-loaded
-/// reusable `WhisperState`, avoiding Base64 encoding/decoding round-trips.
-pub async fn transcribe_pcm(
+/// reusable `WhisperState`, returning both filtered text and token-level `AsrConfidence`.
+pub async fn transcribe_pcm_with_confidence(
     state: &WhisperModelState,
     audio_data: Vec<f32>,
     language: Option<String>,
     initial_prompt: Option<String>,
-) -> Result<String, String> {
+    allow_prompt_match: bool,
+) -> Result<TranscriptionResult, String> {
     if audio_data.is_empty() {
         return Err("No audio data provided".to_string());
     }
@@ -1138,12 +1354,15 @@ pub async fn transcribe_pcm(
         return Err("Whisper model not loaded. Call load_whisper_model first.".to_string());
     }
 
-    if pcm_rms(&audio_data) < MIN_SPEECH_RMS {
+    if pcm_active_rms(&audio_data) < MIN_SPEECH_RMS {
         log::info!(
             "Skipping Whisper transcription for near-silent audio ({} samples)",
             audio_data.len()
         );
-        return Ok(String::new());
+        return Ok(TranscriptionResult {
+            text: String::new(),
+            confidence: None,
+        });
     }
 
     let lang = language.unwrap_or_else(|| "ja".to_string());
@@ -1152,11 +1371,12 @@ pub async fn transcribe_pcm(
     let thread_count = state.effective_cpu_threads() as i32;
     let audio_duration_ms = (audio_data.len() as u64 * 1000) / 16000;
     log::info!(
-        "Transcribing {} samples ({:.1}s) with language={}, prompt_chars={} using {}/{} threads",
+        "Transcribing {} samples ({:.1}s) with language={}, prompt_chars={}, allow_prompt_match={} using {}/{} threads",
         audio_data.len(),
         audio_data.len() as f64 / 16000.0,
         lang,
         prompt.as_ref().map(|p| p.chars().count()).unwrap_or(0),
+        allow_prompt_match,
         thread_count,
         logical_processors
     );
@@ -1181,6 +1401,7 @@ pub async fn transcribe_pcm(
         };
 
         let backend_label = loaded.backend.clone();
+        let token_eot = loaded.context.token_eot();
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some(&lang));
         params.set_n_threads(thread_count);
@@ -1201,23 +1422,68 @@ pub async fn transcribe_pcm(
         }
 
         let mut text = String::new();
+        let mut raw_tokens: Vec<RawTokenPiece> = Vec::new();
+        let mut no_speech_sum = 0.0_f32;
+        let mut kept_segments = 0usize;
+
         for segment in loaded.state.as_iter() {
-            if segment.no_speech_probability() >= MAX_SEGMENT_NO_SPEECH_PROB {
+            let no_speech_prob = segment.no_speech_probability();
+            if no_speech_prob >= MAX_SEGMENT_NO_SPEECH_PROB {
                 continue;
             }
+            kept_segments += 1;
+            no_speech_sum += no_speech_prob;
             text.push_str(&segment.to_string());
+
+            let n_tokens = segment.n_tokens();
+            for token_idx in 0..n_tokens {
+                if let Some(token) = segment.get_token(token_idx) {
+                    let token_id = token.token_id();
+                    if token_id >= token_eot {
+                        continue;
+                    }
+                    if let Ok(bytes) = token.to_bytes() {
+                        if !bytes.is_empty() {
+                            raw_tokens.push(RawTokenPiece {
+                                token_id,
+                                bytes: bytes.to_vec(),
+                                prob: token.token_probability(),
+                            });
+                        }
+                    }
+                }
+            }
         }
 
         let raw = text.trim();
-        let filtered = filter_whisper_hallucination_with_prompt(raw, prompt.as_deref());
+        let filtered =
+            filter_whisper_hallucination_with_options(raw, prompt.as_deref(), allow_prompt_match);
+        let avg_no_speech_prob = if kept_segments > 0 {
+            no_speech_sum / kept_segments as f32
+        } else {
+            0.0
+        };
+        let confidence = if filtered.is_empty() {
+            None
+        } else {
+            compute_asr_confidence(&raw_tokens, token_eot, avg_no_speech_prob)
+        };
+
         log::info!(
-            "Whisper transcription completed: model={}, backend={}, raw_chars={}, filtered_chars={}",
+            "Whisper transcription completed: model={}, backend={}, raw_chars={}, filtered_chars={}, low_confidence={:?}",
             loaded.model_id,
             backend_label,
             raw.chars().count(),
-            filtered.chars().count()
+            filtered.chars().count(),
+            confidence.as_ref().map(|c| c.low_confidence)
         );
-        (Ok(filtered), backend_label)
+        (
+            Ok(TranscriptionResult {
+                text: filtered,
+                confidence,
+            }),
+            backend_label,
+        )
     })
     .await
     {
@@ -1246,6 +1512,19 @@ pub async fn transcribe_pcm(
     });
 
     transcription_result
+}
+
+/// Transcribe 16 kHz mono f32 PCM audio directly in Rust using the pre-loaded
+/// reusable `WhisperState`, avoiding Base64 encoding/decoding round-trips.
+pub async fn transcribe_pcm(
+    state: &WhisperModelState,
+    audio_data: Vec<f32>,
+    language: Option<String>,
+    initial_prompt: Option<String>,
+) -> Result<String, String> {
+    transcribe_pcm_with_confidence(state, audio_data, language, initial_prompt, false)
+        .await
+        .map(|res| res.text)
 }
 
 #[tauri::command]
@@ -1510,5 +1789,119 @@ mod tests {
         );
         assert!(pcm_rms(&vec![0.0; 1600]) < MIN_SPEECH_RMS);
         assert!(pcm_rms(&vec![0.02; 1600]) > MIN_SPEECH_RMS);
+    }
+
+    #[test]
+    fn shadow_mode_preserves_exact_focus_phrase_matches_while_filtering_hallucinations() {
+        let shadow_prompt = Some("カフェで注文。すみません、アイスコーヒーをひとつください。");
+        // With allow_prompt_match = true (Shadow Mode), exact match of focusPhrase or full prompt is preserved.
+        assert_eq!(
+            filter_whisper_hallucination_with_options(
+                "すみません、アイスコーヒーをひとつください。",
+                shadow_prompt,
+                true
+            ),
+            "すみません、アイスコーヒーをひとつください。"
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_options(
+                "カフェで注文。すみません、アイスコーヒーをひとつください。",
+                shadow_prompt,
+                true
+            ),
+            "カフェで注文。すみません、アイスコーヒーをひとつください。"
+        );
+        // Broadcast hallucinations and non-speech tags are still filtered in Shadow Mode.
+        assert_eq!(
+            filter_whisper_hallucination_with_options("ご視聴ありがとうございました。", shadow_prompt, true),
+            ""
+        );
+        assert_eq!(
+            filter_whisper_hallucination_with_options("[BLANK_AUDIO]", shadow_prompt, true),
+            ""
+        );
+        // Even with allow_prompt_match = false, speaking a single non-leading focusPhrase is preserved.
+        assert_eq!(
+            filter_whisper_hallucination_with_options(
+                "すみません、アイスコーヒーをひとつください。",
+                shadow_prompt,
+                false
+            ),
+            "すみません、アイスコーヒーをひとつください。"
+        );
+    }
+
+    #[test]
+    fn active_rms_preserves_quiet_padded_speech_and_rejects_silence_or_clicks() {
+        // 384ms pre-roll silence (6144 samples) + 300ms quiet speech at 0.003 (4800 samples) + 2000ms trailing silence (32000 samples)
+        let mut padded_quiet = vec![0.0_f32; 6144];
+        padded_quiet.extend(std::iter::repeat(0.003_f32).take(4800));
+        padded_quiet.extend(std::iter::repeat(0.0_f32).take(32000));
+
+        // Whole-buffer RMS is diluted below MIN_SPEECH_RMS by the silence padding...
+        assert!(pcm_rms(&padded_quiet) < MIN_SPEECH_RMS);
+        // ...but active-frame RMS preserves the quiet utterance.
+        assert!(pcm_active_rms(&padded_quiet) >= MIN_SPEECH_RMS);
+
+        // Pure silence and low background hiss stay below MIN_SPEECH_RMS.
+        assert!(pcm_active_rms(&vec![0.0_f32; 16000]) < MIN_SPEECH_RMS);
+        assert!(pcm_active_rms(&vec![0.0005_f32; 16000]) < MIN_SPEECH_RMS);
+
+        // Single 32ms click in silence is rejected because fewer than 3 frames have energy.
+        let mut single_click = vec![0.0_f32; 16000];
+        for s in &mut single_click[1024..1536] {
+            *s = 0.05;
+        }
+        assert!(pcm_active_rms(&single_click) < MIN_SPEECH_RMS);
+    }
+
+    #[test]
+    fn asr_confidence_groups_multibyte_utf8_and_skips_special_tokens() {
+        let token_eot = 50257;
+        // "日本" in UTF-8: 日 = [0xE6, 0x97, 0xA5], 本 = [0xE6, 0x9C, 0xAC]
+        // Split "日" across 3 byte tokens where leading byte has low prob 0.20 and continuation bytes have 0.99.
+        let tokens = vec![
+            RawTokenPiece { token_id: 10, bytes: vec![0xE6], prob: 0.20 },
+            RawTokenPiece { token_id: 11, bytes: vec![0x97], prob: 0.99 },
+            RawTokenPiece { token_id: 12, bytes: vec![0xA5], prob: 0.99 },
+            RawTokenPiece { token_id: 13, bytes: "本".as_bytes().to_vec(), prob: 0.92 },
+            // Special EOT / timestamp tokens must be ignored.
+            RawTokenPiece { token_id: token_eot, bytes: b"<|endoftext|>".to_vec(), prob: 0.01 },
+            RawTokenPiece { token_id: token_eot + 5, bytes: b"<|0.00|>".to_vec(), prob: 0.02 },
+        ];
+
+        let conf = compute_asr_confidence(&tokens, token_eot, 0.12).expect("confidence");
+        assert!(conf.low_confidence);
+        assert!((conf.min_token_prob - 0.20).abs() < 1e-4);
+        assert!((conf.no_speech_prob - 0.12).abs() < 1e-4);
+        assert_eq!(conf.low_confidence_spans.len(), 1);
+        assert_eq!(conf.low_confidence_spans[0].text, "日");
+        assert!((conf.low_confidence_spans[0].prob - 0.20).abs() < 1e-4);
+    }
+
+    #[test]
+    fn asr_confidence_distinguishes_high_and_low_confidence_thresholds() {
+        let token_eot = 50257;
+        let high_tokens = vec![
+            RawTokenPiece { token_id: 1, bytes: "こんにちは".as_bytes().to_vec(), prob: 0.95 },
+            RawTokenPiece { token_id: 2, bytes: "。".as_bytes().to_vec(), prob: 0.90 },
+        ];
+        let high_conf = compute_asr_confidence(&high_tokens, token_eot, 0.05).expect("high");
+        assert!(!high_conf.low_confidence);
+        assert!(high_conf.low_confidence_spans.is_empty());
+        assert!(high_conf.avg_logprob > ASR_LOW_CONFIDENCE_AVG_LOGPROB);
+        assert!(high_conf.min_token_prob >= ASR_LOW_CONFIDENCE_MIN_TOKEN_PROB);
+
+        // avg_logprob < -0.65 (prob ~0.50 -> ln(0.50) = -0.693 < -0.65) triggers low_confidence
+        // even when min_token_prob (0.50) >= ASR_LOW_CONFIDENCE_MIN_TOKEN_PROB (0.35).
+        let medium_low_tokens = vec![
+            RawTokenPiece { token_id: 1, bytes: "えっと".as_bytes().to_vec(), prob: 0.50 },
+            RawTokenPiece { token_id: 2, bytes: "あの".as_bytes().to_vec(), prob: 0.50 },
+        ];
+        let med_conf = compute_asr_confidence(&medium_low_tokens, token_eot, 0.20).expect("med");
+        assert!(med_conf.low_confidence);
+        assert!(med_conf.avg_logprob < ASR_LOW_CONFIDENCE_AVG_LOGPROB);
+        assert!(med_conf.min_token_prob >= ASR_LOW_CONFIDENCE_MIN_TOKEN_PROB);
+        assert!(med_conf.low_confidence_spans.is_empty());
     }
 }

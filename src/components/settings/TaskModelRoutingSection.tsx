@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
+import { isImeComposing } from "@/lib/ime";
 import { DEFAULT_ANTHROPIC_MODEL } from "@/services/claude";
 import type { LLMProviderType, LLMTask, TaskModelRouting } from "@/types";
 
@@ -31,10 +32,10 @@ const TASK_ROWS: Array<{ task: LLMTask; labelKey: "settings.taskRoutingChat" | "
   { task: "sensei", labelKey: "settings.taskRoutingSensei" },
 ];
 
-function providerDisplayName(provider: LLMProviderType): string {
+function providerDisplayName(provider: LLMProviderType, localLabel: string): string {
   if (provider === "anthropic") return "Anthropic";
   if (provider === "openrouter") return "OpenRouter";
-  return "Local";
+  return localLabel;
 }
 
 export function TaskModelRoutingSection({
@@ -161,10 +162,10 @@ export function TaskModelRoutingSection({
                 >
                   <option value="">
                     {t("settings.taskRoutingDefault", {
-                      provider: providerDisplayName(mainProvider),
+                      provider: providerDisplayName(mainProvider, t("settings.providerLocal")),
                     })}
                   </option>
-                  <option value="local">Local</option>
+                  <option value="local">{t("settings.providerLocal")}</option>
                   <option value="openrouter">OpenRouter</option>
                   <option value="anthropic">Anthropic</option>
                 </select>
@@ -183,7 +184,7 @@ export function TaskModelRoutingSection({
                   }
                   onBlur={() => commitModelOverride(task)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") {
+                    if (event.key === "Enter" && !isImeComposing(event)) {
                       event.currentTarget.blur();
                     }
                   }}

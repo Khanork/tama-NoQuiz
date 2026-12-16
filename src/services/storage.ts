@@ -844,6 +844,8 @@ export async function getCachedDictionaryGlosses(
   }
 }
 
+export const MAX_DICT_GLOSS_CACHE_ENTRIES = 2000;
+
 export async function saveCachedDictionaryGlosses(
   entryId: string,
   language: string,
@@ -855,6 +857,15 @@ export async function saveCachedDictionaryGlosses(
     `INSERT OR REPLACE INTO dict_gloss_cache (entry_id, language, model, glosses_json, updated_at)
      VALUES ($1, $2, $3, $4, $5)`,
     [entryId, language, model, JSON.stringify(glosses), new Date().toISOString()]
+  );
+  await d.execute(
+    `DELETE FROM dict_gloss_cache
+     WHERE rowid NOT IN (
+       SELECT rowid FROM dict_gloss_cache
+       ORDER BY updated_at DESC, rowid DESC
+       LIMIT $1
+     )`,
+    [MAX_DICT_GLOSS_CACHE_ENTRIES]
   );
 }
 

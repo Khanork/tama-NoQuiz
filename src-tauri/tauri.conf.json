@@ -32,7 +32,9 @@
     "createUpdaterArtifacts": true,
     "resources": [
       "resources/silero_vad.onnx",
-      "resources/jmdict-eng-common.json.gz"
+      "resources/jmdict-eng-common.json.gz",
+      "resources/LICENSE",
+      "resources/THIRD_PARTY_NOTICES.txt"
     ],
     "icon": [
       "icons/32x32.png",

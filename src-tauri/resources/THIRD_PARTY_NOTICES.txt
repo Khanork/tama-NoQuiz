@@ -1,0 +1,59 @@
+Tama Desktop — Third-Party Software and Data Notices
+=====================================================
+
+Tama Desktop is licensed under the GNU General Public License v3.0 only (GPL-3.0-only).
+See the accompanying LICENSE file for the full license text.
+
+This distribution includes or relies on the following third-party components and data:
+
+1. JMdict / Electronic Dictionary Research and Development Group (EDRDG)
+   - File: resources/jmdict-eng-common.json.gz
+   - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+   - License URL: https://creativecommons.org/licenses/by-sa/4.0/
+   - Attribution: https://www.edrdg.org/edrdg/licence.html
+
+2. Lindera & mecab-ipadic-2.7.0-20070801 (embedded morphological dictionary)
+   - Lindera License: MIT
+   - Dictionary Source: mecab-ipadic-2.7.0-20070801
+     (http://jaist.dl.sourceforge.net/project/mecab/mecab-ipadic/2.7.0-20070801/mecab-ipadic-2.7.0-20070801.tar.gz)
+   - NAIST / ICOT Free Software Notice:
+     Nara Institute of Science and Technology (NAIST), the copyright holders,
+     disclaims all warranties with regard to this software, including all implied
+     warranties of merchantability and fitness, in no event shall NAIST be liable
+     for any special, indirect or consequential damages or any damages whatsoever
+     resulting from loss of use, data or profits, whether in an action of contract,
+     negligence or other tortuous action, arising out of or in connection with the
+     use or performance of this software.
+
+     A large portion of the dictionary entries originate from ICOT Free Software.
+     Each User may also freely distribute the Program, whether in its original form
+     or modified, to any third party or parties, PROVIDED that the provisions of
+     Section 3 ("NO WARRANTY") will ALWAYS appear on, or be attached to, the Program.
+
+     NO WARRANTY
+     The program was produced on an experimental basis in the course of the research
+     and development conducted during the project and is provided to users as so
+     produced on an experimental basis. Accordingly, the program is provided without
+     any warranty whatsoever, whether express, implied, statutory or otherwise.
+     The term "warranty" used herein includes, but is not limited to, merchantability,
+     fitness for a particular purpose, non-infringement, and absence of defects.
+
+3. Silero VAD
+   - File: resources/silero_vad.onnx
+   - License: MIT
+   - Source: https://github.com/snakers4/silero-vad
+
+4. whisper.cpp / whisper-rs
+   - whisper.cpp License: MIT (https://github.com/ggml-org/whisper.cpp)
+   - whisper-rs License: Unlicense (https://github.com/tazz4843/whisper-rs)
+
+5. VOICEVOX (optional local TTS engine & voice characters)
+   - Engine License: LGPL-3.0 / MIT (https://github.com/VOICEVOX/voicevox_engine)
+   - Voice Character Attribution: When using or publishing audio synthesized by
+     VOICEVOX, credit each character as "VOICEVOX:<character name>" per
+     https://voicevox.hiroshiba.jp/term/
+
+6. Additional Rust & Frontend Open-Source Dependencies
+   - Key Rust crates: Tauri (MIT/Apache-2.0), sqlx (MIT/Apache-2.0), keyring (MIT/Apache-2.0),
+     sevenz-rust2 (Apache-2.0), sha2 (MIT/Apache-2.0), flate2 (MIT/Apache-2.0),
+     cpal (Apache-2.0), rubato (MIT), reqwest (MIT/Apache-2.0), ort (MIT/Apache-2.0).

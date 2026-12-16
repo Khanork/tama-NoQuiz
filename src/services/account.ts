@@ -90,6 +90,13 @@ import type {
 import { getActiveSenseiThreadId, setActiveSenseiThreadId } from "@/services/sensei";
 
 export const ACCOUNT_BUNDLE_SCHEMA_VERSION = 1;
+export const MAX_CPU_THREADS = 64;
+
+function clampCpuThreads(threads: number | null | undefined): number | null {
+  if (threads === null || threads === undefined) return null;
+  if (!Number.isFinite(threads) || threads < 1) return null;
+  return Math.min(Math.max(Math.trunc(threads), 1), MAX_CPU_THREADS);
+}
 
 function downloadTextFile(filename: string, text: string): void {
   const blob = new Blob([text], { type: "application/json" });
@@ -348,7 +355,8 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
       value.voicevoxCpuThreads === null ||
       (isNumber(value.voicevoxCpuThreads) &&
         Number.isInteger(value.voicevoxCpuThreads) &&
-        value.voicevoxCpuThreads >= 1)) &&
+        value.voicevoxCpuThreads >= 1 &&
+        value.voicevoxCpuThreads <= MAX_CPU_THREADS)) &&
     isString(value.sbv2BaseUrl) &&
     (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
     (value.whisperModel === undefined || isWhisperModelId(value.whisperModel)) &&
@@ -356,7 +364,8 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
       value.whisperCpuThreads === null ||
       (isNumber(value.whisperCpuThreads) &&
         Number.isInteger(value.whisperCpuThreads) &&
-        value.whisperCpuThreads >= 1)) &&
+        value.whisperCpuThreads >= 1 &&
+        value.whisperCpuThreads <= MAX_CPU_THREADS)) &&
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
       value.voiceInputMode === "push-to-talk") &&
@@ -463,7 +472,7 @@ export function getAccountPreferences(): AccountPreferences {
   };
 }
 
-export function applyAccountPreferences(preferences: AccountPreferences): void {
+export async function applyAccountPreferences(preferences: AccountPreferences): Promise<void> {
   setAppLocale(preferences.appLocale);
   setApiOnboardingDismissed(preferences.apiOnboardingDismissed);
   setLLMProvider(preferences.llmProvider);
@@ -486,43 +495,88 @@ export function applyAccountPreferences(preferences: AccountPreferences): void {
     clearStoredVoiceId();
   }
 
-  const targetVoicevoxThreads = preferences.voicevoxCpuThreads ?? null;
+  const isTauriRuntime = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const targetVoicevoxThreads = clampCpuThreads(preferences.voicevoxCpuThreads);
   if (targetVoicevoxThreads === null) {
     clearStoredVoicevoxCpuThreads();
   } else {
     setStoredVoicevoxCpuThreads(targetVoicevoxThreads);
   }
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    void invoke("set_voicevox_cpu_threads", {
-      threads: targetVoicevoxThreads,
-      restartIfRunning: false,
-    }).catch(() => {});
-  }
 
   setSBV2BaseUrl(preferences.sbv2BaseUrl);
   setTranscriptionEngine(preferences.transcriptionEngine);
+
   const targetWhisperModel = preferences.whisperModel ?? DEFAULT_WHISPER_MODEL_ID;
   setStoredWhisperModelId(targetWhisperModel);
-  const targetWhisperThreads = preferences.whisperCpuThreads ?? null;
+
+  const targetWhisperThreads = clampCpuThreads(preferences.whisperCpuThreads);
   if (targetWhisperThreads === null) {
     clearStoredWhisperCpuThreads();
   } else {
     setStoredWhisperCpuThreads(targetWhisperThreads);
   }
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    void setWhisperModel(targetWhisperModel, true).catch(() => {});
-    void setWhisperCpuThreads(targetWhisperThreads).catch(() => {});
-  }
+
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
   }
+
+  const backendTasks: Promise<unknown>[] = [];
+
+  if (isTauriRuntime) {
+    backendTasks.push(
+      invoke<{ configured_cpu_threads?: number | null }>("set_voicevox_cpu_threads", {
+        threads: targetVoicevoxThreads,
+        restartIfRunning: false,
+      })
+        .then((status) => {
+          const synced = clampCpuThreads(status?.configured_cpu_threads);
+          if (synced === null) {
+            clearStoredVoicevoxCpuThreads();
+          } else {
+            setStoredVoicevoxCpuThreads(synced);
+          }
+        })
+        .catch(() => {})
+    );
+
+    backendTasks.push(
+      setWhisperModel(targetWhisperModel, true)
+        .then((status) => {
+          if (status?.selected_model_id && isWhisperModelId(status.selected_model_id)) {
+            setStoredWhisperModelId(status.selected_model_id);
+          }
+        })
+        .catch(() => {})
+    );
+
+    backendTasks.push(
+      setWhisperCpuThreads(targetWhisperThreads)
+        .then((status) => {
+          const synced = clampCpuThreads(status?.configured_cpu_threads);
+          if (synced === null) {
+            clearStoredWhisperCpuThreads();
+          } else {
+            setStoredWhisperCpuThreads(synced);
+          }
+        })
+        .catch(() => {})
+    );
+  }
+
   if (preferences.audioInputDevice !== undefined) {
     if (preferences.audioInputDevice) {
-      void setSelectedAudioInputDevice(preferences.audioInputDevice).catch(() => {});
+      backendTasks.push(
+        setSelectedAudioInputDevice(preferences.audioInputDevice).catch(() => {})
+      );
     } else {
       clearStoredAudioInputDevice();
-      void setSelectedAudioInputDevice(null).catch(() => {});
+      backendTasks.push(setSelectedAudioInputDevice(null).catch(() => {}));
     }
+  }
+
+  if (backendTasks.length > 0) {
+    await Promise.all(backendTasks);
   }
 }
 
@@ -594,7 +648,7 @@ export async function restoreAccountBackupFromText(text: string): Promise<Accoun
   const bundle = validateAccountBundle(parsed);
   await replaceAccountBundle(bundle);
   setActiveSenseiThreadId(bundle.activeSenseiThreadId ?? bundle.sensei?.id ?? bundle.senseiThreads?.[0]?.id ?? null);
-  applyAccountPreferences(bundle.preferences);
+  await applyAccountPreferences(bundle.preferences);
   emitConfigChanged();
   emitDataChanged("account-restore");
   return bundle;

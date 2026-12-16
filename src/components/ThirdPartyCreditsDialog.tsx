@@ -134,6 +134,14 @@ export function ThirdPartyCreditsDialog({
 
             <div className="flex flex-wrap gap-x-4 gap-y-2">
               <a
+                href="https://creativecommons.org/licenses/by-sa/4.0/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                CC BY-SA 4.0
+              </a>
+              <a
                 href="https://www.edrdg.org/edrdg/licence.html"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -156,6 +164,64 @@ export function ThirdPartyCreditsDialog({
                 className="underline underline-offset-4 hover:text-foreground"
               >
                 {t("settings.linderaRepo")}
+              </a>
+            </div>
+
+            <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground space-y-1.5">
+              <p className="font-medium text-foreground">
+                mecab-ipadic-2.7.0-20070801 — NAIST / ICOT Free Software Notice
+              </p>
+              <p>
+                Nara Institute of Science and Technology (NAIST), the copyright holders,
+                disclaims all warranties with regard to this software, including all implied
+                warranties of merchantability and fitness, in no event shall NAIST be liable
+                for any special, indirect or consequential damages or any damages whatsoever
+                resulting from loss of use, data or profits, whether in an action of contract,
+                negligence or other tortuous action, arising out of or in connection with the
+                use or performance of this software.
+              </p>
+              <p>
+                A large portion of the dictionary entries originate from ICOT Free Software.
+                Each User may also freely distribute the Program, whether in its original form
+                or modified, to any third party or parties, PROVIDED that the provisions of
+                Section 3 (&quot;NO WARRANTY&quot;) will ALWAYS appear on, or be attached to, the Program.
+              </p>
+              <p className="font-semibold text-foreground">NO WARRANTY</p>
+              <p>
+                The program was produced on an experimental basis in the course of the research
+                and development conducted during the project and is provided to users as so
+                produced on an experimental basis. Accordingly, the program is provided without
+                any warranty whatsoever, whether express, implied, statutory or otherwise.
+                The term &quot;warranty&quot; used herein includes, but is not limited to, merchantability,
+                fitness for a particular purpose, non-infringement, and absence of defects.
+              </p>
+            </div>
+          </section>
+
+          <section className="space-y-2 rounded-lg border p-4">
+            <div>
+              <h2 className="font-semibold">{t("settings.speechCreditTitle")}</h2>
+              <p className="mt-1 text-muted-foreground">
+                {t("settings.speechCreditDescription")}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              <a
+                href="https://github.com/snakers4/silero-vad"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                Silero VAD (MIT)
+              </a>
+              <a
+                href="https://github.com/ggml-org/whisper.cpp"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                whisper.cpp (MIT)
               </a>
             </div>
           </section>

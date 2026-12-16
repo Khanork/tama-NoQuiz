@@ -78,4 +78,63 @@ describe("parseFeedbackResponse", () => {
     expect(() => parseFeedbackResponse("no json anywhere here")).toThrow(FeedbackParseError);
     expect(() => parseFeedbackResponse("")).toThrow(FeedbackParseError);
   });
+
+  it("defensively splits comma-separated topics_covered and deduplicates", () => {
+    const raw = JSON.stringify({
+      grammar_points: [],
+      vocabulary: [],
+      fluency_notes: [],
+      summary: {
+        topics_covered: ["weather, weekend plans, movies", "movies、food， travel"],
+        performance_rating: "good",
+        next_session_hint: "Keep practicing",
+      },
+    });
+
+    const feedback = parseFeedbackResponse(raw);
+    expect(feedback.summary.topics_covered).toEqual([
+      "weather",
+      "weekend plans",
+      "movies",
+      "food",
+      "travel",
+    ]);
+  });
+
+  it("preserves possible_asr_error boolean on grammar_points when provided", () => {
+    const raw = JSON.stringify({
+      grammar_points: [
+        {
+          issue: "橋を食べました",
+          correction: "箸を使いました",
+          explanation: "Likely a speech recognition error.",
+          possible_asr_error: true,
+        },
+        {
+          issue: "昨日行きます",
+          correction: "昨日行きました",
+          explanation: "Use past tense.",
+          possible_asr_error: false,
+        },
+        {
+          issue: "本を読み",
+          correction: "本を読みます",
+          explanation: "Complete polite form.",
+        },
+      ],
+      vocabulary: [],
+      fluency_notes: [],
+      summary: {
+        topics_covered: ["Daily life"],
+        performance_rating: "good",
+        next_session_hint: "",
+      },
+    });
+
+    const feedback = parseFeedbackResponse(raw);
+    expect(feedback.grammar_points).toHaveLength(3);
+    expect(feedback.grammar_points[0].possible_asr_error).toBe(true);
+    expect(feedback.grammar_points[1].possible_asr_error).toBe(false);
+    expect("possible_asr_error" in feedback.grammar_points[2]).toBe(false);
+  });
 });

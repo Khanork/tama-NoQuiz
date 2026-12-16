@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 use tauri::{AppHandle, Manager};
 
 const DB_FILENAME: &str = "tama.db";
@@ -253,14 +253,22 @@ fn to_json_string<T: serde::Serialize>(val: &T, label: &str) -> Result<String, S
 
 // ── Core transactional implementations ──────────────────────────────
 
+/// Acquire a SQLite `BEGIN IMMEDIATE` write transaction upfront so concurrent
+/// readers cannot trigger a `DEFERRED` -> write lock upgrade deadlock (`SQLITE_BUSY`).
+async fn begin_immediate_tx<'a>(
+    pool: &'a SqlitePool,
+    context: &str,
+) -> Result<Transaction<'a, Sqlite>, String> {
+    pool.begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to begin {context} transaction: {e}"))
+}
+
 pub async fn replace_account_bundle_in_pool(
     pool: &SqlitePool,
     bundle: &AccountBundlePayload,
 ) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to begin transaction: {e}"))?;
+    let mut tx = begin_immediate_tx(pool, "account restore").await?;
 
     sqlx::query("DELETE FROM vocab_items")
         .execute(&mut *tx)
@@ -312,6 +320,11 @@ pub async fn replace_account_bundle_in_pool(
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to clear sensei_threads: {e}"))?;
+
+    sqlx::query("DELETE FROM dict_gloss_cache")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to clear dict_gloss_cache: {e}"))?;
 
     sqlx::query("INSERT OR IGNORE INTO user_profile (id) VALUES (1)")
         .execute(&mut *tx)
@@ -552,10 +565,7 @@ pub async fn replace_account_bundle_in_pool(
 }
 
 pub async fn clear_all_data_in_pool(pool: &SqlitePool) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to begin clear transaction: {e}"))?;
+    let mut tx = begin_immediate_tx(pool, "clear").await?;
 
     for table in [
         "vocab_items",
@@ -614,10 +624,7 @@ pub async fn migrate_legacy_entry_in_pool(
     kind: &str,
     payload: Value,
 ) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to begin migration transaction: {e}"))?;
+    let mut tx = begin_immediate_tx(pool, "migration").await?;
 
     match kind {
         "user_profile" => {
@@ -1270,6 +1277,47 @@ mod tests {
                 .expect("count after restore")
                 .get(0);
             assert_eq!(after_restore, 0);
+
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn replace_account_bundle_clears_stale_dict_gloss_cache() {
+        run_async(async {
+            let tmp = TempDb::new("clear_gloss_cache_on_restore");
+            let pool = setup_test_pool(&tmp.path).await;
+
+            sqlx::query(
+                r#"INSERT INTO dict_gloss_cache (entry_id, language, model, glosses_json, updated_at)
+                   VALUES ('12345', 'es', 'test-model', '["agua"]', '2026-01-01T00:00:00Z')"#,
+            )
+            .execute(&pool)
+            .await
+            .expect("seed dict_gloss_cache");
+
+            let before: i64 = sqlx::query("SELECT COUNT(*) FROM dict_gloss_cache")
+                .fetch_one(&pool)
+                .await
+                .expect("count before")
+                .get(0);
+            assert_eq!(before, 1);
+
+            let bundle: AccountBundlePayload =
+                serde_json::from_value(sample_bundle_json()).expect("parse bundle");
+            replace_account_bundle_in_pool(&pool, &bundle)
+                .await
+                .expect("restore should succeed");
+
+            let after: i64 = sqlx::query("SELECT COUNT(*) FROM dict_gloss_cache")
+                .fetch_one(&pool)
+                .await
+                .expect("count after")
+                .get(0);
+            assert_eq!(
+                after, 0,
+                "replace_account_bundle must clear stale dict_gloss_cache entries"
+            );
 
             pool.close().await;
         });

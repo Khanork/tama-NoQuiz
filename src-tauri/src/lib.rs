@@ -355,15 +355,19 @@ pub fn run() {
             // Clean up any leftover temporary voice debug files from a previous crashed run.
             voice_debug::cleanup_on_startup(app.handle());
 
-            // Configure SQLite WAL mode, auto-load Whisper model, and auto-start VOICEVOX at startup
-            let handle = app.handle().clone();
+            // Enable SQLite WAL mode before the WebView opens the DB pool to avoid startup races.
+            tauri::async_runtime::block_on(db::ensure_wal_mode(app.handle()));
+
+            // Auto-load Whisper model and auto-start VOICEVOX concurrently in the background.
+            let whisper_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                db::ensure_wal_mode(&handle).await;
+                let whisper_state = whisper_handle.state::<WhisperModelState>();
+                whisper::auto_load_if_downloaded(&whisper_handle, &whisper_state).await;
+            });
 
-                let whisper_state = handle.state::<WhisperModelState>();
-                whisper::auto_load_if_downloaded(&handle, &whisper_state).await;
-
-                tts_manager::auto_start_voicevox(&handle).await;
+            let voicevox_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tts_manager::auto_start_voicevox(&voicevox_handle).await;
             });
 
             Ok(())

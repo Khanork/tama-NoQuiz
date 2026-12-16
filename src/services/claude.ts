@@ -1,5 +1,6 @@
 import type {
   AppLocale,
+  FeedbackLanguage,
   LLMTask,
   Message,
   OngoingChat,
@@ -27,6 +28,8 @@ import { extractJsonObject as extractRawJsonObject, parseLooseJsonObject } from 
 import { SentenceStreamSplitter } from "@/lib/sentence-stream";
 import { consumeSSEStream, isAbortError } from "@/services/sse-parser";
 import { deleteSecret, getCachedSecret, saveSecret } from "@/services/secrets";
+import { getFeedbackLanguage, resolveFeedbackLanguage } from "@/services/app-config";
+import { isTauriRuntime, japaneseToHiragana } from "@/services/japanese";
 
 export { isAbortError };
 import {
@@ -98,6 +101,50 @@ export const DEFAULT_LOCAL_MODEL = "gemma4:e2b";
 const MAX_TOOL_ROUNDS = 3;
 const MAX_INVALID_JSON_RETRIES = 1;
 const MAX_AUTOMATIC_RECOVERY_RETRIES = 1;
+
+export const NON_STREAMING_TIMEOUT_MS = 60_000;
+export const STREAMING_TIMEOUT_MS = 120_000;
+export const LOCAL_MODELS_TIMEOUT_MS = 10_000;
+
+function createTimeoutSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    },
+  };
+}
+
+function buildTimeoutFailureMessage(provider: ProviderLabel, timeoutMs: number): string {
+  return `${provider} API request timed out after ${Math.round(timeoutMs / 1000)}s`;
+}
 
 export const TASK_TEMPERATURES = {
   conversation: 0.7,
@@ -539,6 +586,8 @@ async function callAnthropic(
     if (options?.tools) body.tools = options.tools;
 
     let response: Response;
+    let responseText: string;
+    const timeout = createTimeoutSignal(NON_STREAMING_TIMEOUT_MS, options?.signal);
     try {
       response = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
@@ -549,25 +598,35 @@ async function callAnthropic(
           "anthropic-dangerous-direct-browser-access": "true",
         },
         body: JSON.stringify(body),
-        signal: options?.signal,
+        signal: timeout.signal,
       });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error("Anthropic API error:", response.status);
+        throw new ClaudeError(buildApiFailureMessage("Anthropic", response, errorText), response.status);
+      }
+
+      responseText = await response.text();
     } catch (err) {
+      if (err instanceof ClaudeError) throw err;
+      if (timeout.didTimeout() && !options?.signal?.aborted) {
+        throw new ClaudeError(buildTimeoutFailureMessage("Anthropic", NON_STREAMING_TIMEOUT_MS));
+      }
       if (isAbortError(err) || options?.signal?.aborted) throw err;
       throw new ClaudeError(buildNetworkFailureMessage("Anthropic", err));
+    } finally {
+      timeout.cleanup();
     }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error("Anthropic API error:", errorText);
-      throw new ClaudeError(buildApiFailureMessage("Anthropic", response, errorText), response.status);
-    }
-
-    const responseText = await response.text();
     let data: AnthropicResponse;
     try {
       data = JSON.parse(responseText) as AnthropicResponse;
     } catch (err) {
-      console.error("Anthropic API invalid JSON:", responseText);
+      console.error("Anthropic API invalid JSON", {
+        status: response.status,
+        length: responseText.length,
+      });
       if (attempt < MAX_INVALID_JSON_RETRIES) {
         continue;
       }
@@ -610,136 +669,151 @@ async function streamAnthropic(
   if (options.temperature !== undefined) body.temperature = options.temperature;
   if (options.tools) body.tools = options.tools;
 
-  let response: Response;
+  const timeout = createTimeoutSignal(STREAMING_TIMEOUT_MS, options.signal);
   try {
-    response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "anthropic-dangerous-direct-browser-access": "true",
-      },
-      body: JSON.stringify(body),
-      signal: options.signal,
-    });
-  } catch (err) {
-    if (isAbortError(err) || options.signal?.aborted) throw err;
-    throw new ClaudeError(buildNetworkFailureMessage("Anthropic", err));
-  }
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    console.error("Anthropic API error:", errorText);
-    throw new ClaudeError(buildApiFailureMessage("Anthropic", response, errorText), response.status);
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!response.body || contentType.includes("application/json")) {
-    const data = JSON.parse(await response.text()) as AnthropicResponse;
-    const text = extractText(data.content);
-    if (text) onTextDelta(text);
-    return {
-      text,
-      toolCalls: extractToolCalls(data.content),
-      isToolUse: data.stop_reason === "tool_use",
-      rawContent: data.content,
-    };
-  }
-
-  let accumulatedText = "";
-  let stopReason = "";
-  const blocks = new Map<
-    number,
-    | { type: "text"; text: string }
-    | { type: "tool_use"; id: string; name: string; inputJson: string }
-  >();
-
-  await consumeSSEStream(
-    response.body,
-    (ev) => {
-      if (!ev.data || ev.data === "[DONE]") return;
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(ev.data) as Record<string, unknown>;
-      } catch {
-        return;
+    let response: Response;
+    try {
+      response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true",
+        },
+        body: JSON.stringify(body),
+        signal: timeout.signal,
+      });
+    } catch (err) {
+      if (timeout.didTimeout() && !options.signal?.aborted) {
+        throw new ClaudeError(buildTimeoutFailureMessage("Anthropic", STREAMING_TIMEOUT_MS));
       }
-
-      const eventType = (typeof parsed.type === "string" ? parsed.type : ev.event) ?? "";
-      if (eventType === "content_block_start") {
-        const index = typeof parsed.index === "number" ? parsed.index : 0;
-        const block = parsed.content_block as Record<string, unknown> | undefined;
-        if (block?.type === "text") {
-          const initialText = typeof block.text === "string" ? block.text : "";
-          blocks.set(index, { type: "text", text: initialText });
-          if (initialText) {
-            accumulatedText += initialText;
-            onTextDelta(initialText);
-          }
-        } else if (block?.type === "tool_use") {
-          blocks.set(index, {
-            type: "tool_use",
-            id: typeof block.id === "string" ? block.id : `tool_${index}`,
-            name: typeof block.name === "string" ? block.name : "",
-            inputJson: "",
-          });
-        }
-      } else if (eventType === "content_block_delta") {
-        const index = typeof parsed.index === "number" ? parsed.index : 0;
-        const delta = parsed.delta as Record<string, unknown> | undefined;
-        const block = blocks.get(index);
-        if (delta?.type === "text_delta" && typeof delta.text === "string") {
-          if (block?.type === "text") {
-            block.text += delta.text;
-          }
-          accumulatedText += delta.text;
-          onTextDelta(delta.text);
-        } else if (
-          delta?.type === "input_json_delta" &&
-          typeof delta.partial_json === "string" &&
-          block?.type === "tool_use"
-        ) {
-          block.inputJson += delta.partial_json;
-        }
-      } else if (eventType === "message_delta") {
-        const delta = parsed.delta as Record<string, unknown> | undefined;
-        if (typeof delta?.stop_reason === "string") {
-          stopReason = delta.stop_reason;
-        }
-      } else if (eventType === "error") {
-        const errObj = parsed.error as Record<string, unknown> | undefined;
-        const msg =
-          typeof errObj?.message === "string"
-            ? errObj.message
-            : "Anthropic streaming error";
-        throw new ClaudeError(msg);
-      }
-    },
-    options.signal
-  );
-
-  const rawContent: ContentBlock[] = [];
-  const toolCalls: ToolCall[] = [];
-  const sortedIndices = Array.from(blocks.keys()).sort((a, b) => a - b);
-  for (const idx of sortedIndices) {
-    const b = blocks.get(idx);
-    if (!b) continue;
-    if (b.type === "text") {
-      rawContent.push({ type: "text", text: b.text });
-    } else {
-      const input = parseOpenRouterToolArguments(b.inputJson, b.name);
-      rawContent.push({ type: "tool_use", id: b.id, name: b.name, input });
-      toolCalls.push({ id: b.id, name: b.name, input });
+      if (isAbortError(err) || options.signal?.aborted) throw err;
+      throw new ClaudeError(buildNetworkFailureMessage("Anthropic", err));
     }
-  }
 
-  return {
-    text: accumulatedText,
-    toolCalls,
-    isToolUse: stopReason === "tool_use" || toolCalls.length > 0,
-    rawContent,
-  };
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error("Anthropic API error:", response.status);
+      throw new ClaudeError(buildApiFailureMessage("Anthropic", response, errorText), response.status);
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!response.body || contentType.includes("application/json")) {
+      const data = JSON.parse(await response.text()) as AnthropicResponse;
+      const text = extractText(data.content);
+      if (text) onTextDelta(text);
+      return {
+        text,
+        toolCalls: extractToolCalls(data.content),
+        isToolUse: data.stop_reason === "tool_use",
+        rawContent: data.content,
+      };
+    }
+
+    let accumulatedText = "";
+    let stopReason = "";
+    const blocks = new Map<
+      number,
+      | { type: "text"; text: string }
+      | { type: "tool_use"; id: string; name: string; inputJson: string }
+    >();
+
+    try {
+      await consumeSSEStream(
+        response.body,
+        (ev) => {
+          if (!ev.data || ev.data === "[DONE]") return;
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(ev.data) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+
+          const eventType = (typeof parsed.type === "string" ? parsed.type : ev.event) ?? "";
+          if (eventType === "content_block_start") {
+            const index = typeof parsed.index === "number" ? parsed.index : 0;
+            const block = parsed.content_block as Record<string, unknown> | undefined;
+            if (block?.type === "text") {
+              const initialText = typeof block.text === "string" ? block.text : "";
+              blocks.set(index, { type: "text", text: initialText });
+              if (initialText) {
+                accumulatedText += initialText;
+                onTextDelta(initialText);
+              }
+            } else if (block?.type === "tool_use") {
+              blocks.set(index, {
+                type: "tool_use",
+                id: typeof block.id === "string" ? block.id : `tool_${index}`,
+                name: typeof block.name === "string" ? block.name : "",
+                inputJson: "",
+              });
+            }
+          } else if (eventType === "content_block_delta") {
+            const index = typeof parsed.index === "number" ? parsed.index : 0;
+            const delta = parsed.delta as Record<string, unknown> | undefined;
+            const block = blocks.get(index);
+            if (delta?.type === "text_delta" && typeof delta.text === "string") {
+              if (block?.type === "text") {
+                block.text += delta.text;
+              }
+              accumulatedText += delta.text;
+              onTextDelta(delta.text);
+            } else if (
+              delta?.type === "input_json_delta" &&
+              typeof delta.partial_json === "string" &&
+              block?.type === "tool_use"
+            ) {
+              block.inputJson += delta.partial_json;
+            }
+          } else if (eventType === "message_delta") {
+            const delta = parsed.delta as Record<string, unknown> | undefined;
+            if (typeof delta?.stop_reason === "string") {
+              stopReason = delta.stop_reason;
+            }
+          } else if (eventType === "error") {
+            const errObj = parsed.error as Record<string, unknown> | undefined;
+            const msg =
+              typeof errObj?.message === "string"
+                ? errObj.message
+                : "Anthropic streaming error";
+            throw new ClaudeError(msg);
+          }
+        },
+        timeout.signal
+      );
+    } catch (err) {
+      if (timeout.didTimeout() && !options.signal?.aborted) {
+        throw new ClaudeError(buildTimeoutFailureMessage("Anthropic", STREAMING_TIMEOUT_MS));
+      }
+      throw err;
+    }
+
+    const rawContent: ContentBlock[] = [];
+    const toolCalls: ToolCall[] = [];
+    const sortedIndices = Array.from(blocks.keys()).sort((a, b) => a - b);
+    for (const idx of sortedIndices) {
+      const b = blocks.get(idx);
+      if (!b) continue;
+      if (b.type === "text") {
+        rawContent.push({ type: "text", text: b.text });
+      } else {
+        const input = parseOpenRouterToolArguments(b.inputJson, b.name);
+        rawContent.push({ type: "tool_use", id: b.id, name: b.name, input });
+        toolCalls.push({ id: b.id, name: b.name, input });
+      }
+    }
+
+    return {
+      text: accumulatedText,
+      toolCalls,
+      isToolUse: stopReason === "tool_use" || toolCalls.length > 0,
+      rawContent,
+    };
+  } finally {
+    timeout.cleanup();
+  }
 }
 
 interface OpenAICompatibleConfig {
@@ -768,7 +842,8 @@ function getLocalModelsUrl(baseUrl: string): string {
 
 export async function listLocalModels(
   baseUrl: string = getLocalBaseUrl(),
-  apiKey: string | null = getLocalApiKey()
+  apiKey: string | null = getLocalApiKey(),
+  signal?: AbortSignal
 ): Promise<string[]> {
   const url = getLocalModelsUrl(baseUrl);
   try {
@@ -785,22 +860,28 @@ export async function listLocalModels(
   const headers: Record<string, string> = {};
   if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
 
-  let response: Response;
+  const timeout = createTimeoutSignal(LOCAL_MODELS_TIMEOUT_MS, signal);
+  let responseText: string;
   try {
-    response = await fetch(url, { method: "GET", headers });
+    const response = await fetch(url, { method: "GET", headers, signal: timeout.signal });
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new ClaudeError(
+        buildApiFailureMessage("Local model", response, errorText),
+        response.status
+      );
+    }
+    responseText = await response.text();
   } catch (err) {
+    if (err instanceof ClaudeError) throw err;
+    if (timeout.didTimeout() && !signal?.aborted) {
+      throw new ClaudeError(buildTimeoutFailureMessage("Local model", LOCAL_MODELS_TIMEOUT_MS));
+    }
+    if (isAbortError(err) || signal?.aborted) throw err;
     throw new ClaudeError(buildNetworkFailureMessage("Local model", err));
+  } finally {
+    timeout.cleanup();
   }
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new ClaudeError(
-      buildApiFailureMessage("Local model", response, errorText),
-      response.status
-    );
-  }
-
-  const responseText = await response.text();
   let data: unknown;
   try {
     data = JSON.parse(responseText) as unknown;
@@ -852,39 +933,47 @@ async function callOpenAICompatible(
     const body = buildOpenAICompatibleRequestBody(config, allMessages, options, recoveryMode);
 
     let response: Response;
+    let responseText: string;
+    const timeout = createTimeoutSignal(NON_STREAMING_TIMEOUT_MS, options?.signal);
     try {
       response = await fetch(config.url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: options?.signal,
+        signal: timeout.signal,
       });
-    } catch (err) {
-      if (isAbortError(err) || options?.signal?.aborted) throw err;
-      throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
-    }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      const canRetryWithoutOptionalParameters =
-        attempt + 1 < maxAttempts &&
-        (response.status === 400 || response.status === 422) &&
-        (Boolean(body.reasoning) ||
-          body.reasoning_effort !== undefined ||
-          body.temperature !== undefined ||
-          Boolean(body.response_format) ||
-          Boolean(body.tools));
+      if (!response.ok) {
+        const errorText = await response.text();
+        const canRetryWithoutOptionalParameters =
+          attempt + 1 < maxAttempts &&
+          (response.status === 400 || response.status === 422) &&
+          (Boolean(body.reasoning) ||
+            body.reasoning_effort !== undefined ||
+            body.temperature !== undefined ||
+            Boolean(body.response_format) ||
+            Boolean(body.tools));
 
-      if (canRetryWithoutOptionalParameters) {
-        recoveryMode = "parameter-fallback";
-        continue;
+        if (canRetryWithoutOptionalParameters) {
+          recoveryMode = "parameter-fallback";
+          continue;
+        }
+
+        console.error(`${config.label} API error:`, response.status);
+        throw new ClaudeError(buildApiFailureMessage(config.label, response, errorText), response.status);
       }
 
-      console.error(`${config.label} API error:`, errorText);
-      throw new ClaudeError(buildApiFailureMessage(config.label, response, errorText), response.status);
+      responseText = await response.text();
+    } catch (err) {
+      if (err instanceof ClaudeError) throw err;
+      if (timeout.didTimeout() && !options?.signal?.aborted) {
+        throw new ClaudeError(buildTimeoutFailureMessage(config.label, NON_STREAMING_TIMEOUT_MS));
+      }
+      if (isAbortError(err) || options?.signal?.aborted) throw err;
+      throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
+    } finally {
+      timeout.cleanup();
     }
-
-    const responseText = await response.text();
     let data: OpenRouterResponse;
     try {
       data = JSON.parse(responseText) as OpenRouterResponse;
@@ -992,209 +1081,224 @@ async function streamOpenAICompatible(
       stream: true,
     };
 
+    const timeout = createTimeoutSignal(STREAMING_TIMEOUT_MS, options?.signal);
     let response: Response;
     try {
-      response = await fetch(config.url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        signal: options?.signal,
-      });
-    } catch (err) {
-      if (isAbortError(err) || options?.signal?.aborted) throw err;
-      throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
-    }
+      try {
+        response = await fetch(config.url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: timeout.signal,
+        });
+      } catch (err) {
+        if (timeout.didTimeout() && !options?.signal?.aborted) {
+          throw new ClaudeError(buildTimeoutFailureMessage(config.label, STREAMING_TIMEOUT_MS));
+        }
+        if (isAbortError(err) || options?.signal?.aborted) throw err;
+        throw new ClaudeError(buildNetworkFailureMessage(config.label, err));
+      }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      const canRetryWithoutOptionalParameters =
-        attempt + 1 < maxAttempts &&
-        (response.status === 400 || response.status === 422) &&
-        (Boolean(body.reasoning) ||
-          body.reasoning_effort !== undefined ||
-          body.temperature !== undefined ||
-          Boolean(body.response_format) ||
-          Boolean(body.tools));
+      if (!response.ok) {
+        const errorText = await response.text();
+        const canRetryWithoutOptionalParameters =
+          attempt + 1 < maxAttempts &&
+          (response.status === 400 || response.status === 422) &&
+          (Boolean(body.reasoning) ||
+            body.reasoning_effort !== undefined ||
+            body.temperature !== undefined ||
+            Boolean(body.response_format) ||
+            Boolean(body.tools));
 
-      if (canRetryWithoutOptionalParameters) {
-        recoveryMode = "parameter-fallback";
+        if (canRetryWithoutOptionalParameters) {
+          recoveryMode = "parameter-fallback";
+          continue;
+        }
+
+        console.error(`${config.label} API error:`, response.status);
+        throw new ClaudeError(buildApiFailureMessage(config.label, response, errorText), response.status);
+      }
+
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.body || contentType.includes("application/json")) {
+        const data = JSON.parse(await response.text()) as OpenRouterResponse;
+        const choice = data.choices?.[0];
+        const text = choice?.message?.content?.trim() ?? "";
+        if (text) onTextDelta(text);
+        const toolCalls = (choice?.message?.tool_calls ?? []).map((tc) => ({
+          id: tc.id,
+          name: tc.function.name,
+          input: parseOpenRouterToolArguments(tc.function.arguments, tc.function.name),
+        }));
+        return {
+          text,
+          toolCalls,
+          isToolUse: choice?.finish_reason === "tool_calls" || toolCalls.length > 0,
+          rawMessage: {
+            role: "assistant",
+            content: choice?.message?.content ?? null,
+            tool_calls: choice?.message?.tool_calls,
+          },
+          metadata: {
+            provider: config.label,
+            requestedModel: config.model,
+            responseModel: data.model,
+            responseId: data.id,
+            finishReason: choice?.finish_reason ?? undefined,
+            completionTokens: data.usage?.completion_tokens,
+            reasoningPresent: false,
+            recoveryAttempted: attempt > 0,
+            compatibilityFallbackUsed: recoveryMode === "parameter-fallback",
+          },
+        };
+      }
+
+      let content = "";
+      let reasoningPresent = false;
+      let reasoningTokens: number | undefined;
+      let completionTokens: number | undefined;
+      let finishReason: string | undefined;
+      let responseModel: string | undefined;
+      let responseId: string | undefined;
+      const rawToolCallsByIndex = new Map<
+        number,
+        { id: string; name: string; arguments: string }
+      >();
+
+      try {
+        await consumeSSEStream(
+          response.body,
+          (ev) => {
+            if (!ev.data || ev.data === "[DONE]") return;
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+
+            if (typeof parsed.id === "string") responseId = parsed.id;
+            if (typeof parsed.model === "string") responseModel = parsed.model;
+
+            const usage = parsed.usage as OpenRouterResponse["usage"] | undefined;
+            if (usage) {
+              if (typeof usage.completion_tokens === "number") {
+                completionTokens = usage.completion_tokens;
+              }
+              const rTok =
+                usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens;
+              if (typeof rTok === "number") {
+                reasoningTokens = rTok;
+                if (rTok > 0) reasoningPresent = true;
+              }
+            }
+
+            const choices = parsed.choices as
+              | Array<{
+                  delta?: {
+                    content?: string | null;
+                    reasoning?: string | null;
+                    reasoning_content?: string | null;
+                    tool_calls?: Array<{
+                      index?: number;
+                      id?: string;
+                      function?: { name?: string; arguments?: string };
+                    }>;
+                  };
+                  finish_reason?: string | null;
+                }>
+              | undefined;
+            const choice = choices?.[0];
+            if (!choice) return;
+
+            if (typeof choice.finish_reason === "string") {
+              finishReason = choice.finish_reason;
+            }
+
+            const delta = choice.delta;
+            if (!delta) return;
+
+            if (delta.reasoning || delta.reasoning_content) {
+              reasoningPresent = true;
+            }
+
+            if (typeof delta.content === "string" && delta.content.length > 0) {
+              content += delta.content;
+              onTextDelta(delta.content);
+            }
+
+            if (Array.isArray(delta.tool_calls)) {
+              for (const tc of delta.tool_calls) {
+                const idx = typeof tc.index === "number" ? tc.index : 0;
+                const existing = rawToolCallsByIndex.get(idx) ?? {
+                  id: `tool_${idx}`,
+                  name: "",
+                  arguments: "",
+                };
+                if (tc.id) existing.id = tc.id;
+                if (tc.function?.name) existing.name += tc.function.name;
+                if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+                rawToolCallsByIndex.set(idx, existing);
+              }
+            }
+          },
+          timeout.signal
+        );
+      } catch (err) {
+        if (timeout.didTimeout() && !options?.signal?.aborted) {
+          throw new ClaudeError(buildTimeoutFailureMessage(config.label, STREAMING_TIMEOUT_MS));
+        }
+        throw err;
+      }
+
+      const sortedToolEntries = Array.from(rawToolCallsByIndex.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([, entry]) => entry);
+      const openRouterToolCalls: OpenRouterToolCall[] | undefined =
+        sortedToolEntries.length > 0
+          ? sortedToolEntries.map((entry) => ({
+              id: entry.id,
+              type: "function",
+              function: { name: entry.name, arguments: entry.arguments },
+            }))
+          : undefined;
+      const toolCalls: ToolCall[] = sortedToolEntries.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        input: parseOpenRouterToolArguments(entry.arguments, entry.name),
+      }));
+
+      const trimmedContent = content.trim();
+      if (!trimmedContent && toolCalls.length === 0 && attempt + 1 < maxAttempts) {
+        recoveryMode = "empty-output";
         continue;
       }
 
-      console.error(`${config.label} API error:`, errorText);
-      throw new ClaudeError(buildApiFailureMessage(config.label, response, errorText), response.status);
-    }
-
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!response.body || contentType.includes("application/json")) {
-      const data = JSON.parse(await response.text()) as OpenRouterResponse;
-      const choice = data.choices?.[0];
-      const text = choice?.message?.content?.trim() ?? "";
-      if (text) onTextDelta(text);
-      const toolCalls = (choice?.message?.tool_calls ?? []).map((tc) => ({
-        id: tc.id,
-        name: tc.function.name,
-        input: parseOpenRouterToolArguments(tc.function.arguments, tc.function.name),
-      }));
       return {
-        text,
+        text: trimmedContent,
         toolCalls,
-        isToolUse: choice?.finish_reason === "tool_calls" || toolCalls.length > 0,
+        isToolUse: finishReason === "tool_calls" || toolCalls.length > 0,
         rawMessage: {
           role: "assistant",
-          content: choice?.message?.content ?? null,
-          tool_calls: choice?.message?.tool_calls,
+          content: content || null,
+          tool_calls: openRouterToolCalls,
         },
         metadata: {
           provider: config.label,
           requestedModel: config.model,
-          responseModel: data.model,
-          responseId: data.id,
-          finishReason: choice?.finish_reason ?? undefined,
-          completionTokens: data.usage?.completion_tokens,
-          reasoningPresent: false,
+          responseModel,
+          responseId,
+          finishReason,
+          completionTokens,
+          reasoningTokens,
+          reasoningPresent,
           recoveryAttempted: attempt > 0,
           compatibilityFallbackUsed: recoveryMode === "parameter-fallback",
         },
       };
+    } finally {
+      timeout.cleanup();
     }
-
-    let content = "";
-    let reasoningPresent = false;
-    let reasoningTokens: number | undefined;
-    let completionTokens: number | undefined;
-    let finishReason: string | undefined;
-    let responseModel: string | undefined;
-    let responseId: string | undefined;
-    const rawToolCallsByIndex = new Map<
-      number,
-      { id: string; name: string; arguments: string }
-    >();
-
-    await consumeSSEStream(
-      response.body,
-      (ev) => {
-        if (!ev.data || ev.data === "[DONE]") return;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(ev.data) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-
-        if (typeof parsed.id === "string") responseId = parsed.id;
-        if (typeof parsed.model === "string") responseModel = parsed.model;
-
-        const usage = parsed.usage as OpenRouterResponse["usage"] | undefined;
-        if (usage) {
-          if (typeof usage.completion_tokens === "number") {
-            completionTokens = usage.completion_tokens;
-          }
-          const rTok =
-            usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens;
-          if (typeof rTok === "number") {
-            reasoningTokens = rTok;
-            if (rTok > 0) reasoningPresent = true;
-          }
-        }
-
-        const choices = parsed.choices as
-          | Array<{
-              delta?: {
-                content?: string | null;
-                reasoning?: string | null;
-                reasoning_content?: string | null;
-                tool_calls?: Array<{
-                  index?: number;
-                  id?: string;
-                  function?: { name?: string; arguments?: string };
-                }>;
-              };
-              finish_reason?: string | null;
-            }>
-          | undefined;
-        const choice = choices?.[0];
-        if (!choice) return;
-
-        if (typeof choice.finish_reason === "string") {
-          finishReason = choice.finish_reason;
-        }
-
-        const delta = choice.delta;
-        if (!delta) return;
-
-        if (delta.reasoning || delta.reasoning_content) {
-          reasoningPresent = true;
-        }
-
-        if (typeof delta.content === "string" && delta.content.length > 0) {
-          content += delta.content;
-          onTextDelta(delta.content);
-        }
-
-        if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            const idx = typeof tc.index === "number" ? tc.index : 0;
-            const existing = rawToolCallsByIndex.get(idx) ?? {
-              id: `tool_${idx}`,
-              name: "",
-              arguments: "",
-            };
-            if (tc.id) existing.id = tc.id;
-            if (tc.function?.name) existing.name += tc.function.name;
-            if (tc.function?.arguments) existing.arguments += tc.function.arguments;
-            rawToolCallsByIndex.set(idx, existing);
-          }
-        }
-      },
-      options?.signal
-    );
-
-    const sortedToolEntries = Array.from(rawToolCallsByIndex.entries())
-      .sort(([a], [b]) => a - b)
-      .map(([, entry]) => entry);
-    const openRouterToolCalls: OpenRouterToolCall[] | undefined =
-      sortedToolEntries.length > 0
-        ? sortedToolEntries.map((entry) => ({
-            id: entry.id,
-            type: "function",
-            function: { name: entry.name, arguments: entry.arguments },
-          }))
-        : undefined;
-    const toolCalls: ToolCall[] = sortedToolEntries.map((entry) => ({
-      id: entry.id,
-      name: entry.name,
-      input: parseOpenRouterToolArguments(entry.arguments, entry.name),
-    }));
-
-    const trimmedContent = content.trim();
-    if (!trimmedContent && toolCalls.length === 0 && attempt + 1 < maxAttempts) {
-      recoveryMode = "empty-output";
-      continue;
-    }
-
-    return {
-      text: trimmedContent,
-      toolCalls,
-      isToolUse: finishReason === "tool_calls" || toolCalls.length > 0,
-      rawMessage: {
-        role: "assistant",
-        content: content || null,
-        tool_calls: openRouterToolCalls,
-      },
-      metadata: {
-        provider: config.label,
-        requestedModel: config.model,
-        responseModel,
-        responseId,
-        finishReason,
-        completionTokens,
-        reasoningTokens,
-        reasoningPresent,
-        recoveryAttempted: attempt > 0,
-        compatibilityFallbackUsed: recoveryMode === "parameter-fallback",
-      },
-    };
   }
 
   throw new ClaudeError(`${config.label} returned an invalid streaming response`);
@@ -2117,9 +2221,8 @@ const SHADOW_SCRIPT_RESPONSE_SCHEMA: JsonSchemaRequest = {
             speaker: { type: "string", enum: ["assistant", "user"] },
             speaker_label: { type: "string" },
             text: { type: "string" },
-            reading: { type: "string" },
           },
-          required: ["speaker", "speaker_label", "text", "reading"],
+          required: ["speaker", "speaker_label", "text"],
           additionalProperties: false,
         },
       },
@@ -2195,6 +2298,7 @@ const FEEDBACK_RESPONSE_SCHEMA: JsonSchemaRequest = {
             issue: { type: "string" },
             correction: { type: "string" },
             explanation: { type: "string" },
+            possible_asr_error: { type: "boolean" },
           },
           required: ["issue", "correction", "explanation"],
           additionalProperties: false,
@@ -2284,8 +2388,8 @@ export async function generateShadowScript(
 Output schema:
 {
   "turns": [
-    { "speaker": "assistant", "speaker_label": "short speaker label", "text": "Japanese line", "reading": "hiragana reading of the full line" },
-    { "speaker": "user", "speaker_label": "short speaker label", "text": "Japanese line the learner should say", "reading": "hiragana reading of the full line" }
+    { "speaker": "assistant", "speaker_label": "short speaker label", "text": "Japanese line" },
+    { "speaker": "user", "speaker_label": "short speaker label", "text": "Japanese line the learner should say" }
   ],
   "focus_phrases": ["useful Japanese phrase 1", "useful Japanese phrase 2"]
 }
@@ -2295,8 +2399,6 @@ Rules:
 - The first turn must always be the assistant.
 - ${getShadowTurnCountInstruction(responseLength)}
 - Every "text" value must be natural Japanese only. No romaji, no translations, no explanations.
-- Every turn must include a "reading" value written entirely in hiragana for the full line.
-- The "reading" must match the Japanese text exactly in meaning and order, but with kanji converted to hiragana.
 - Every turn must include a concise "speaker_label" value for the current speaker.
 - Keep speaker_label short and consistent across the script, for example "ユキさん", "店員さん", "医者", or "あなた".
 - Keep the dialogue practical, repeatable, and suitable for speaking drills.
@@ -2399,13 +2501,30 @@ Objectives: ${scenario.objectives.join(", ")}${customBlock}${personalContextBloc
   }));
 
   const assistantSpeakerLabel = inferAssistantSpeakerLabel(scenario, normalizedTurns);
-  const hydratedTurns = normalizedTurns.map((turn) => ({
-    ...turn,
-    reading: turn.reading?.trim() || turn.text,
-    speakerLabel:
-      turn.speakerLabel?.trim() ||
-      (turn.speaker === "assistant" ? assistantSpeakerLabel : "You"),
-  }));
+  const canGenerateOfflineReadings = isTauriRuntime();
+  const hydratedTurns = await Promise.all(
+    normalizedTurns.map(async (turn) => {
+      let offlineReading: string | undefined;
+      if (canGenerateOfflineReadings) {
+        try {
+          const converted = (await japaneseToHiragana(turn.text)).trim();
+          if (converted) {
+            offlineReading = converted;
+          }
+        } catch (err) {
+          console.warn("Offline Lindera hiragana conversion failed for shadow turn:", err);
+        }
+      }
+
+      return {
+        ...turn,
+        reading: offlineReading || turn.reading?.trim() || turn.text,
+        speakerLabel:
+          turn.speakerLabel?.trim() ||
+          (turn.speaker === "assistant" ? assistantSpeakerLabel : "You"),
+      };
+    })
+  );
 
   const focusPhrases = Array.isArray(data.focus_phrases)
     ? data.focus_phrases
@@ -2596,8 +2715,12 @@ ${JSON.stringify(request, null, 2)}`;
 
 // ── Translation & Feedback ───────────────────────────────────────
 
-function getTranslationTargetLanguage(locale: AppLocale): "English" | "Spanish" {
-  return locale === "es" ? "Spanish" : "English";
+export function getTranslationTargetLanguage(
+  locale: AppLocale | Exclude<FeedbackLanguage, "auto">
+): "English" | "Spanish" | "Vietnamese" {
+  if (locale === "es") return "Spanish";
+  if (locale === "vi") return "Vietnamese";
+  return "English";
 }
 
 /**
@@ -2758,27 +2881,57 @@ export function validateFeedbackJsonPayload(raw: string): { valid: boolean; erro
   return { valid: errors.length === 0, errors };
 }
 
-/**
- * Generate feedback for a conversation session.
- * `context` can be a scenario ({ title, description }) or an ongoing chat ({ name, persona }).
- */
-export async function generateFeedback(
-  messages: Message[],
-  context: { title: string; description: string } | { name: string; persona: string },
-  targetLocale: AppLocale = "en"
-): Promise<string> {
-  const targetLanguage = getTranslationTargetLanguage(targetLocale);
-  const systemPrompt = `You are a Japanese language teacher who reviews practice conversation transcripts and returns structured JSON feedback. You NEVER continue the conversation — you only analyze it. Return ONLY valid JSON, no markdown fences, no extra text.`;
+type MessageWithOptionalAsr = Message & {
+  asrConfidence?: {
+    lowConfidence?: boolean;
+    lowConfidenceSpans?: Array<{ text: string; prob: number }>;
+  };
+};
 
-  const transcript = messages
-    .map((m) => `[${m.role === "user" ? "Student" : "Teacher"}]: ${m.content}`)
+/**
+ * Format conversation messages into a feedback transcript.
+ * Always uses `m.content` (never `rawAsrTranscript`) and annotates low-confidence
+ * ASR turns so the feedback model can avoid grading mic errors as grammar mistakes.
+ */
+export function formatFeedbackTranscript(messages: ReadonlyArray<MessageWithOptionalAsr>): string {
+  return messages
+    .map((m) => {
+      const speaker = m.role === "user" ? "Student" : "Teacher";
+      if (m.role === "user" && m.asrConfidence?.lowConfidence === true) {
+        const spans = (m.asrConfidence.lowConfidenceSpans ?? [])
+          .map((span) => span.text.trim())
+          .filter(Boolean);
+        const tag = spans.length > 0 ? spans.join(", ") : "uncertain speech recognition";
+        return `[${speaker}]: ${m.content} [LOW_ASR_CONFIDENCE: ${tag}]`;
+      }
+      return `[${speaker}]: ${m.content}`;
+    })
     .join("\n");
+}
+
+export function buildFeedbackUserPrompt(
+  messages: ReadonlyArray<MessageWithOptionalAsr>,
+  context: { title: string; description: string } | { name: string; persona: string },
+  targetLocale: AppLocale = "en",
+  feedbackLanguage?: FeedbackLanguage
+): string {
+  const resolvedLang = resolveFeedbackLanguage(
+    targetLocale,
+    feedbackLanguage ?? getFeedbackLanguage()
+  );
+  const targetLanguage = getTranslationTargetLanguage(resolvedLang);
+  const transcript = formatFeedbackTranscript(messages);
 
   const contextLine = "title" in context
     ? `Scenario: "${context.title}" — ${context.description}`
     : `Ongoing conversation with ${context.name} (${context.persona})`;
 
-  const userMessage = `Please analyze this practice conversation and provide feedback.
+  const vietnameseRule =
+    resolvedLang === "vi"
+      ? "\n- Write explanations, vocabulary meanings, fluency_notes, topics_covered, and next_session_hint in natural Vietnamese (tiếng Việt tự nhiên), while keeping Japanese quotes, corrections, and example sentences in Japanese."
+      : "";
+
+  return `Please analyze this practice conversation and provide feedback.
 
 ${contextLine}
 
@@ -2788,7 +2941,7 @@ ${transcript}
 Return your analysis as JSON in exactly this format:
 {
   "grammar_points": [
-    { "issue": "what the student said wrong", "correction": "correct form", "explanation": "brief explanation in ${targetLanguage}" }
+    { "issue": "what the student said wrong", "correction": "correct form", "explanation": "brief explanation in ${targetLanguage}", "possible_asr_error": false }
   ],
   "vocabulary": [
     { "word": "Japanese word", "reading": "hiragana reading", "meaning": "${targetLanguage} meaning", "example": "short natural Japanese-only example sentence using the word", "source_session": "${formatLocalDate()}" }
@@ -2802,17 +2955,39 @@ Return your analysis as JSON in exactly this format:
 }
 
 Focus on:
-- Grammar mistakes the student made
+- Genuine grammar mistakes the student made. Do NOT invent mistakes or flag sentences that are already grammatically correct and natural; if there are no genuine errors, return an empty "grammar_points" array.
+- Accurate Japanese grammatical terminology:
+  - です and だ are the copula / auxiliary verb (助動詞 / copula), NOT particles (助詞). Never refer to です or だ as a particle.
+  - When mentioning examples of particles (such as は, が, を, に, で, へ, と, から, まで, の, も, か, よ, ね), never imply that a short example list is exhaustive — do not use the word "only" (or "chỉ") to describe a partial list of particles.
+- Handling [LOW_ASR_CONFIDENCE: ...] annotations:
+  - If a student line has a [LOW_ASR_CONFIDENCE: ...] tag, speech recognition was uncertain on those words.
+  - If an odd or nonsensical word/phrase matches a [LOW_ASR_CONFIDENCE: ...] span, either ignore it completely or mark that grammar_points item with "possible_asr_error": true instead of grading it as a learner grammar mistake.
 - Key vocabulary from the conversation (especially words the student used or should learn)
 - Natural phrasing alternatives
 - Overall performance
-- Write grammar explanations, vocabulary meanings, fluency notes, topics_covered, and next_session_hint in natural ${targetLanguage}
-- For every vocabulary item, the "example" must be written only in Japanese. Do not include English, romaji, translations, glosses, quotes, or parentheses in that field.
-- Return a single valid JSON object only. Do not use markdown fences.
+- Write grammar explanations, vocabulary meanings, fluency notes, topics_covered, and next_session_hint in natural ${targetLanguage}.${vietnameseRule}
+- In "topics_covered", return each topic as its own separate short string element in the array (do not join multiple topics with commas in one string).
+- For every vocabulary item, the "example" must be written in Japanese without any English, Vietnamese, Spanish, romaji, translations, glosses, quotes, or parentheses in that field.
+- Return a single valid JSON object. Do not use markdown fences.
 - Escape all double quotes inside JSON strings.
 - Do not leave any string, array, or object unterminated.
 
 Be encouraging but honest.`;
+}
+
+/**
+ * Generate feedback for a conversation session.
+ * `context` can be a scenario ({ title, description }) or an ongoing chat ({ name, persona }).
+ */
+export async function generateFeedback(
+  messages: Message[],
+  context: { title: string; description: string } | { name: string; persona: string },
+  targetLocale: AppLocale = "en",
+  feedbackLanguage?: FeedbackLanguage
+): Promise<string> {
+  const systemPrompt = `You are a Japanese language teacher who reviews practice conversation transcripts and returns structured JSON feedback. You NEVER continue the conversation — you only analyze it. Return ONLY valid JSON, no markdown fences, no extra text.`;
+
+  const userMessage = buildFeedbackUserPrompt(messages, context, targetLocale, feedbackLanguage);
 
   const firstResponse = await callTaskSingleTurn(
     "feedback",

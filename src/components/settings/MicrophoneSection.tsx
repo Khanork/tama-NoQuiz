@@ -13,12 +13,15 @@ import {
 import {
   getSelectedAudioInputDevice,
   getStoredAudioInputDevice,
+  getVoiceTranscriptReviewMode,
   listAudioInputDevices,
   setSelectedAudioInputDevice,
+  setVoiceTranscriptReviewMode,
   startMicMonitor,
   stopMicMonitor,
   type AudioInputDeviceInfo,
   type MicLevelPayload,
+  type VoiceTranscriptReviewMode,
 } from "@/services/voice-input";
 
 const SYSTEM_DEFAULT_VALUE = "__system_default__";
@@ -34,6 +37,9 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
   const [devices, setDevices] = useState<AudioInputDeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(() =>
     getStoredAudioInputDevice()
+  );
+  const [reviewMode, setReviewMode] = useState<VoiceTranscriptReviewMode>(() =>
+    getVoiceTranscriptReviewMode()
   );
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -80,6 +86,12 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
   useEffect(() => {
     void refreshDevices();
   }, [refreshDevices]);
+
+  useEffect(() => {
+    const syncReviewMode = () => setReviewMode(getVoiceTranscriptReviewMode());
+    window.addEventListener("tama-config-changed", syncReviewMode);
+    return () => window.removeEventListener("tama-config-changed", syncReviewMode);
+  }, []);
 
   const stopTest = useCallback(async () => {
     isTestingRef.current = false;
@@ -372,6 +384,35 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
       {testError && (
         <p className="text-xs text-destructive">{testError}</p>
       )}
+
+      <div className="border-t pt-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="text-sm font-medium">{t("voiceReview.settingTitle")}</div>
+            <p className="text-sm text-muted-foreground">
+              {t("voiceReview.settingDescription")}
+            </p>
+          </div>
+          <div className="relative w-full shrink-0 lg:min-w-[280px] lg:max-w-[420px]">
+            <select
+              id="voice-transcript-review-select"
+              aria-label={t("voiceReview.settingTitle")}
+              className={SELECT_CLASSNAME}
+              value={reviewMode}
+              onChange={(event) => {
+                const next = event.target.value as VoiceTranscriptReviewMode;
+                setVoiceTranscriptReviewMode(next);
+                setReviewMode(next);
+              }}
+            >
+              <option value="low-confidence">{t("voiceReview.modeLowConfidence")}</option>
+              <option value="always">{t("voiceReview.modeAlways")}</option>
+              <option value="off">{t("voiceReview.modeOff")}</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-foreground/80" />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

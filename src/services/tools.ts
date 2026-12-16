@@ -1,5 +1,11 @@
 import { emitDataChanged } from "@/services/app-events";
 import { formatLocalDate } from "@/services/local-date";
+import {
+  buildVocabUsageUpdate,
+  matchVocabularyInText,
+  type VocabMatchingDeps,
+  type VocabularyUsageSource,
+} from "@/lib/vocab-matching";
 import { getActiveStudyPlan, saveStudyPlan } from "@/services/study-plan";
 import {
   addCustomScenario,
@@ -464,24 +470,39 @@ export async function executeTool(tool: ToolCall): Promise<ToolResult> {
   };
 }
 
+export interface TrackVocabularyUsageOptions {
+  source?: VocabularyUsageSource;
+  now?: Date;
+  deps?: VocabMatchingDeps;
+}
+
 /**
- * Scan an AI response for vocabulary words the student is learning.
- * Increments `times_seen_in_conversation` for any matches found.
+ * Scan an AI or learner utterance for vocabulary words the student is learning.
+ * Uses morphological analysis (base_form + token boundaries) so inflected forms
+ * match while short words do not falsely match inside compounds.
+ * - Increments `times_seen_in_conversation` for every match.
+ * - When `source === "user"` and a matched item is due for SRS review, credits
+ *   an SM-2 "good" recall.
  * Returns the list of matched word strings.
  */
-export async function trackVocabularyUsage(responseText: string): Promise<string[]> {
+export async function trackVocabularyUsage(
+  text: string,
+  options?: TrackVocabularyUsageOptions
+): Promise<string[]> {
+  if (!text.trim()) return [];
+
   const vocabulary = await getVocabulary();
   if (vocabulary.length === 0) return [];
 
+  const source: VocabularyUsageSource = options?.source ?? "assistant";
+  const now = options?.now ?? new Date();
+  const matchedItems = await matchVocabularyInText(text, vocabulary, options?.deps);
   const matched: string[] = [];
 
-  for (const item of vocabulary) {
-    if (responseText.includes(item.word)) {
-      await updateVocabItem(item.id, {
-        times_seen_in_conversation: item.times_seen_in_conversation + 1,
-      });
-      matched.push(item.word);
-    }
+  for (const item of matchedItems) {
+    const { updates } = buildVocabUsageUpdate(item, source, now);
+    await updateVocabItem(item.id, updates);
+    matched.push(item.word);
   }
 
   return matched;

@@ -4,17 +4,74 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { base64ToFloat32PCM } from "@/services/audio-utils";
 import { transcribeAudio, getTranscriptionEngine } from "@/services/transcription";
 import type { VoiceInputMode } from "@/services/voice-input";
+import type { AsrConfidence } from "@/types";
+
+export interface AudioQualityPayload {
+  clippingRatio: number;
+  isClipping: boolean;
+}
+
+export interface ListenerBinding<T = unknown> {
+  event: string;
+  handler: (event: { payload: T }) => void;
+}
+
+/**
+ * Registers a list of Tauri event listeners sequentially while checking `isStale()`
+ * after every `await`. If the component unmounts or a newer start/stop invalidates
+ * this run mid-flight, every already-registered listener is immediately cleaned up
+ * and `null` is returned so no listeners ever leak.
+ */
+export async function registerListenersSafely(
+  bindings: ListenerBinding<never>[],
+  listenFn: <T>(
+    event: string,
+    handler: (event: { payload: T }) => void
+  ) => Promise<UnlistenFn>,
+  isStale: () => boolean
+): Promise<UnlistenFn[] | null> {
+  const unlisteners: UnlistenFn[] = [];
+  const cleanup = () => {
+    for (const unlisten of unlisteners) {
+      unlisten();
+    }
+    unlisteners.length = 0;
+  };
+
+  try {
+    for (const binding of bindings) {
+      if (isStale()) {
+        cleanup();
+        return null;
+      }
+      const unlisten = await listenFn(binding.event, binding.handler);
+      if (isStale()) {
+        unlisten();
+        cleanup();
+        return null;
+      }
+      unlisteners.push(unlisten);
+    }
+    return unlisteners;
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
 
 interface UseVADRecorderOptions {
   recordingMode?: VoiceInputMode;
   initialPrompt?: string;
+  allowPromptMatch?: boolean;
   onSpeechStart?: () => void;
   onSpeechEnd?: () => void;
   onSpeechCancelled?: () => void;
   onTranscriptionStart?: () => void;
-  onTranscription?: (text: string) => void;
+  onTranscription?: (text: string, confidence?: AsrConfidence) => void;
   onTranscriptionSettled?: () => void;
+  onAudioClip?: (pcm: Float32Array, sampleRate: number) => void;
   onAmplitude?: (amplitude: number) => void;
+  onAudioQuality?: (quality: AudioQualityPayload) => void;
   onError?: (message: string) => void;
 }
 
@@ -48,13 +105,16 @@ export function useVADRecorder(
 ): UseVADRecorderReturn {
   const {
     initialPrompt,
+    allowPromptMatch = false,
     onSpeechStart,
     onSpeechEnd,
     onSpeechCancelled,
     onTranscriptionStart,
     onTranscription,
     onTranscriptionSettled,
+    onAudioClip,
     onAmplitude,
+    onAudioQuality,
     onError,
   } = options;
   const recordingMode = options.recordingMode ?? "automatic";
@@ -66,6 +126,10 @@ export function useVADRecorder(
   const [isPushToTalkActive, setIsPushToTalkActive] = useState(false);
   const [isPushToTalkFinalizing, setIsPushToTalkFinalizing] = useState(false);
 
+  const mountedRef = useRef(true);
+  const isListeningRef = useRef(false);
+  const startSeqRef = useRef(0);
+  const activeStartPromiseRef = useRef<Promise<void> | null>(null);
   const isPausedRef = useRef(false);
   const isPushToTalkActiveRef = useRef(false);
   const pushToTalkCommandRef = useRef<Promise<void>>(Promise.resolve());
@@ -79,9 +143,16 @@ export function useVADRecorder(
   const onTranscriptionStartRef = useRef(onTranscriptionStart);
   const onTranscriptionRef = useRef(onTranscription);
   const onTranscriptionSettledRef = useRef(onTranscriptionSettled);
+  const onAudioClipRef = useRef(onAudioClip);
   const onAmplitudeRef = useRef(onAmplitude);
+  const onAudioQualityRef = useRef(onAudioQuality);
   const onErrorRef = useRef(onError);
   const initialPromptRef = useRef(initialPrompt);
+  const allowPromptMatchRef = useRef(allowPromptMatch);
+
+  useEffect(() => {
+    allowPromptMatchRef.current = allowPromptMatch;
+  }, [allowPromptMatch]);
 
   useEffect(() => {
     initialPromptRef.current = initialPrompt;
@@ -99,7 +170,9 @@ export function useVADRecorder(
     onTranscriptionStartRef.current = onTranscriptionStart;
     onTranscriptionRef.current = onTranscription;
     onTranscriptionSettledRef.current = onTranscriptionSettled;
+    onAudioClipRef.current = onAudioClip;
     onAmplitudeRef.current = onAmplitude;
+    onAudioQualityRef.current = onAudioQuality;
     onErrorRef.current = onError;
   }, [
     onSpeechStart,
@@ -108,7 +181,9 @@ export function useVADRecorder(
     onTranscriptionStart,
     onTranscription,
     onTranscriptionSettled,
+    onAudioClip,
     onAmplitude,
+    onAudioQuality,
     onError,
   ]);
 
@@ -127,139 +202,234 @@ export function useVADRecorder(
     unlistenersRef.current = [];
   }, []);
 
-  const start = useCallback(async (options?: { requireWhisperLoaded?: boolean }) => {
-    if (isListening) return;
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const unlisteners: UnlistenFn[] = [];
-
-      unlisteners.push(
-        await listen("voice-speech-start", () => {
-          if (!isPausedRef.current) {
-            setIsSpeaking(true);
-            onSpeechStartRef.current?.();
-          }
-        })
-      );
-
-      unlisteners.push(
-        await listen("voice-speech-end", () => {
-          setIsSpeaking(false);
-          clearPushToTalkFinalizing();
-          if (!isPausedRef.current) {
-            onSpeechEndRef.current?.();
-          }
-        })
-      );
-
-      unlisteners.push(
-        await listen("voice-speech-cancelled", () => {
-          setIsSpeaking(false);
-          clearPushToTalkFinalizing();
-          onAmplitudeRef.current?.(0);
-          if (!isPausedRef.current) {
-            onSpeechCancelledRef.current?.();
-          }
-        })
-      );
-
-      // Local Whisper path: Rust keeps PCM in memory, transcribes directly,
-      // and emits only text/status events (zero Base64 round-trip).
-      unlisteners.push(
-        await listen("voice-transcription-start", () => {
-          onTranscriptionStartRef.current?.();
-        })
-      );
-
-      unlisteners.push(
-        await listen<{ text: string }>("voice-transcription", (event) => {
-          try {
-            onTranscriptionRef.current?.(event.payload.text);
-          } finally {
-            onTranscriptionSettledRef.current?.();
-          }
-        })
-      );
-
-      unlisteners.push(
-        await listen<{ message: string }>("voice-transcription-error", (event) => {
-          setError(event.payload.message);
-          onErrorRef.current?.(event.payload.message);
-          onTranscriptionSettledRef.current?.();
-        })
-      );
-
-      // Cloud Whisper path (OpenAI API): receives Base64 PCM from Rust and calls API.
-      unlisteners.push(
-        await listen<AudioSegmentPayload>("voice-audio-segment", (event) => {
-          onTranscriptionStartRef.current?.();
-
-          const transcriptionJob = transcriptionQueueRef.current.then(async () => {
-            try {
-              const pcm = base64ToFloat32PCM(event.payload.audioBase64);
-              const text = await transcribeAudio(pcm, {
-                language: "ja",
-                prompt: initialPromptRef.current,
-              });
-              onTranscriptionRef.current?.(text);
-            } catch (err) {
-              const message =
-                err instanceof Error ? err.message : "Failed to transcribe audio";
-              setError(message);
-              onErrorRef.current?.(message);
-            } finally {
-              onTranscriptionSettledRef.current?.();
-            }
-          });
-
-          // Preserve emission order so adjacent speech chunks are appended to the
-          // learner's turn in the same order they were recorded.
-          transcriptionQueueRef.current = transcriptionJob.catch(() => {});
-        })
-      );
-
-      unlisteners.push(
-        await listen<{ level: number }>("voice-amplitude", (event) => {
-          if (!isPausedRef.current) {
-            onAmplitudeRef.current?.(event.payload.level);
-          }
-        })
-      );
-
-      unlisteners.push(
-        await listen<{ message: string }>("voice-error", (event) => {
-          setError(event.payload.message);
-          onErrorRef.current?.(event.payload.message);
-        })
-      );
-
-      unlistenersRef.current = unlisteners;
-
-      const transcribeLocally = getTranscriptionEngine() === "local";
-      const requireWhisperLoaded =
-        options?.requireWhisperLoaded ?? transcribeLocally;
-      await invoke("start_voice_session", {
-        requireWhisperLoaded,
-        transcribeLocally,
-        recordingMode,
-        language: "ja",
-        initialPrompt: initialPromptRef.current ?? null,
-      });
-
-      isPausedRef.current = false;
-      setIsListening(true);
-    } catch (err) {
-      console.error("Failed to start voice session:", err);
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      await removeListeners();
-      throw err instanceof Error ? err : new Error(msg);
-    } finally {
-      setIsLoading(false);
+  const start = useCallback(async (startOptions?: { requireWhisperLoaded?: boolean }) => {
+    if (!mountedRef.current || isListeningRef.current) return;
+    if (activeStartPromiseRef.current) {
+      return activeStartPromiseRef.current;
     }
-  }, [clearPushToTalkFinalizing, isListening, recordingMode, removeListeners]);
+
+    const seq = ++startSeqRef.current;
+    const isStale = () => !mountedRef.current || startSeqRef.current !== seq;
+
+    const runStart = async () => {
+      setIsLoading(true);
+      setError(null);
+
+      const unlisteners: UnlistenFn[] = [];
+      const cleanupLocalListeners = () => {
+        for (const unlisten of unlisteners) {
+          unlisten();
+        }
+        unlisteners.length = 0;
+      };
+      const registerListener = async <T,>(
+        eventName: string,
+        handler: (event: { payload: T }) => void
+      ): Promise<boolean> => {
+        const unlisten = await listen<T>(eventName, handler);
+        if (isStale()) {
+          unlisten();
+          return false;
+        }
+        unlisteners.push(unlisten);
+        return true;
+      };
+
+      try {
+        if (
+          !(await registerListener("voice-speech-start", () => {
+            if (!isPausedRef.current) {
+              setIsSpeaking(true);
+              onSpeechStartRef.current?.();
+            }
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener("voice-speech-end", () => {
+            setIsSpeaking(false);
+            clearPushToTalkFinalizing();
+            if (!isPausedRef.current) {
+              onSpeechEndRef.current?.();
+            }
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener("voice-speech-cancelled", () => {
+            setIsSpeaking(false);
+            clearPushToTalkFinalizing();
+            onAmplitudeRef.current?.(0);
+            if (!isPausedRef.current) {
+              onSpeechCancelledRef.current?.();
+            }
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        // Local Whisper path: Rust keeps PCM in memory, transcribes directly,
+        // and emits only text/confidence/status events (zero Base64 round-trip).
+        if (
+          !(await registerListener("voice-transcription-start", () => {
+            onTranscriptionStartRef.current?.();
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener<{ text: string; confidence?: AsrConfidence }>(
+            "voice-transcription",
+            (event) => {
+              try {
+                onTranscriptionRef.current?.(event.payload.text, event.payload.confidence);
+              } finally {
+                onTranscriptionSettledRef.current?.();
+              }
+            }
+          ))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener<{ message: string }>("voice-transcription-error", (event) => {
+            setError(event.payload.message);
+            onErrorRef.current?.(event.payload.message);
+            onTranscriptionSettledRef.current?.();
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        // Cloud Whisper path (OpenAI API): receives Base64 PCM from Rust and calls API.
+        if (
+          !(await registerListener<AudioSegmentPayload>("voice-audio-segment", (event) => {
+            onTranscriptionStartRef.current?.();
+
+            const transcriptionJob = transcriptionQueueRef.current.then(async () => {
+              try {
+                const pcm = base64ToFloat32PCM(event.payload.audioBase64);
+                onAudioClipRef.current?.(pcm, event.payload.sampleRate || 16000);
+                const text = await transcribeAudio(pcm, {
+                  language: "ja",
+                  prompt: initialPromptRef.current,
+                });
+                onTranscriptionRef.current?.(text, undefined);
+              } catch (err) {
+                const message =
+                  err instanceof Error ? err.message : "Failed to transcribe audio";
+                setError(message);
+                onErrorRef.current?.(message);
+              } finally {
+                onTranscriptionSettledRef.current?.();
+              }
+            });
+
+            // Preserve emission order so adjacent speech chunks are appended to the
+            // learner's turn in the same order they were recorded.
+            transcriptionQueueRef.current = transcriptionJob.catch(() => {});
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener<{ level: number }>("voice-amplitude", (event) => {
+            if (!isPausedRef.current) {
+              onAmplitudeRef.current?.(event.payload.level);
+            }
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener<AudioQualityPayload>("voice-audio-quality", (event) => {
+            onAudioQualityRef.current?.(event.payload);
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        if (
+          !(await registerListener<{ message: string }>("voice-error", (event) => {
+            setError(event.payload.message);
+            if (event.payload.message.toLowerCase().includes("disconnected")) {
+              isListeningRef.current = false;
+              setIsListening(false);
+              setIsSpeaking(false);
+              void removeListeners();
+            }
+            onErrorRef.current?.(event.payload.message);
+          }))
+        ) {
+          cleanupLocalListeners();
+          return;
+        }
+
+        unlistenersRef.current = unlisteners;
+
+        const transcribeLocally = getTranscriptionEngine() === "local";
+        const requireWhisperLoaded =
+          startOptions?.requireWhisperLoaded ?? transcribeLocally;
+        await invoke("start_voice_session", {
+          requireWhisperLoaded,
+          transcribeLocally,
+          recordingMode,
+          language: "ja",
+          initialPrompt: initialPromptRef.current ?? null,
+          allowPromptMatch: allowPromptMatchRef.current,
+        });
+
+        if (isStale()) {
+          await removeListeners();
+          await invoke("stop_voice_session").catch(() => {});
+          return;
+        }
+
+        isPausedRef.current = false;
+        isListeningRef.current = true;
+        setIsListening(true);
+      } catch (err) {
+        cleanupLocalListeners();
+        await removeListeners();
+        if (isStale()) {
+          return;
+        }
+        console.error("Failed to start voice session:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        throw err instanceof Error ? err : new Error(msg);
+      } finally {
+        if (mountedRef.current) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    const promise = runStart().finally(() => {
+      if (activeStartPromiseRef.current === promise) {
+        activeStartPromiseRef.current = null;
+      }
+    });
+    activeStartPromiseRef.current = promise;
+    return promise;
+  }, [clearPushToTalkFinalizing, recordingMode, removeListeners]);
 
   const queuePushToTalkCommand = useCallback(
     (command: string, args?: Record<string, unknown>) => {
@@ -329,6 +499,8 @@ export function useVADRecorder(
   }, [clearPushToTalkFinalizing, queuePushToTalkCommand, recordingMode]);
 
   const stop = useCallback(async () => {
+    startSeqRef.current += 1;
+    isListeningRef.current = false;
     try {
       await invoke("stop_voice_session");
     } catch (err) {
@@ -337,10 +509,12 @@ export function useVADRecorder(
     await removeListeners();
     isPausedRef.current = false;
     isPushToTalkActiveRef.current = false;
-    setIsPushToTalkActive(false);
-    clearPushToTalkFinalizing();
-    setIsListening(false);
-    setIsSpeaking(false);
+    if (mountedRef.current) {
+      setIsPushToTalkActive(false);
+      clearPushToTalkFinalizing();
+      setIsListening(false);
+      setIsSpeaking(false);
+    }
   }, [clearPushToTalkFinalizing, removeListeners]);
 
   const pause = useCallback(() => {
@@ -361,13 +535,18 @@ export function useVADRecorder(
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      startSeqRef.current += 1;
+      isListeningRef.current = false;
       if (pushToTalkFinalizingTimeoutRef.current !== null) {
         window.clearTimeout(pushToTalkFinalizingTimeoutRef.current);
       }
       for (const unlisten of unlistenersRef.current) {
         unlisten();
       }
+      unlistenersRef.current = [];
       invoke("stop_voice_session").catch(() => {});
     };
   }, []);

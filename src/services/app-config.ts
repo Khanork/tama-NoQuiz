@@ -1,6 +1,11 @@
+import type { FeedbackLanguage } from "@/types";
+
+export type { FeedbackLanguage } from "@/types";
+
 export const API_ONBOARDING_DISMISSED_KEY = "tama_api_onboarding_dismissed";
 export const APP_LOCALE_KEY = "tama_app_locale";
 export const SHOW_FURIGANA_KEY = "tama_show_furigana";
+export const FEEDBACK_LANGUAGE_KEY = "tama_feedback_language";
 
 function emitConfigChanged(): void {
   window.dispatchEvent(new Event("tama-config-changed"));
@@ -53,4 +58,29 @@ export function getShowFurigana(): boolean {
 export function setShowFurigana(enabled: boolean): void {
   localStorage.setItem(SHOW_FURIGANA_KEY, enabled ? "1" : "0");
   emitConfigChanged();
+}
+
+const VALID_FEEDBACK_LANGUAGES: ReadonlySet<string> = new Set(["auto", "en", "es", "vi"]);
+
+export function getFeedbackLanguage(): FeedbackLanguage {
+  const stored = localStorage.getItem(FEEDBACK_LANGUAGE_KEY);
+  if (stored && VALID_FEEDBACK_LANGUAGES.has(stored)) {
+    return stored as FeedbackLanguage;
+  }
+  return "auto";
+}
+
+export function setFeedbackLanguage(language: FeedbackLanguage): void {
+  localStorage.setItem(FEEDBACK_LANGUAGE_KEY, language);
+  emitConfigChanged();
+}
+
+export function resolveFeedbackLanguage(
+  appLocale: SupportedAppLocale,
+  preference: FeedbackLanguage = getFeedbackLanguage()
+): Exclude<FeedbackLanguage, "auto"> {
+  if (preference === "auto") {
+    return appLocale;
+  }
+  return preference;
 }

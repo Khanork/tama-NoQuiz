@@ -70,6 +70,8 @@ export interface Message {
   content: string;
   timestamp: string;
   action?: LegacyMessageAction;
+  asrConfidence?: AsrConfidence;
+  rawAsrTranscript?: string; // Original ASR text if user edited before sending; NEVER sent to generateFeedback
 }
 
 // Scenario for conversation practice
@@ -118,6 +120,7 @@ export interface GrammarPoint {
   issue: string;
   correction: string;
   explanation: string;
+  possible_asr_error?: boolean;
 }
 
 export interface SessionFeedback {
@@ -285,6 +288,8 @@ export interface AccountPreferences {
   whisperCpuThreads?: number | null;
   voiceInputMode?: "automatic" | "push-to-talk";
   audioInputDevice?: string | null;
+  voiceTranscriptReview?: VoiceTranscriptReviewMode;
+  feedbackLanguage?: FeedbackLanguage;
 }
 
 export interface AccountBundleV1 {
@@ -441,3 +446,21 @@ export interface SenseiRequestContext {
   locale: AppLocale;
   view: SenseiViewContext;
 }
+
+// --- F1: ASR Confidence & Voice Transcript Review ---
+export interface AsrTokenSpan {
+  text: string;
+  prob: number;
+}
+
+export interface AsrConfidence {
+  avgLogprob: number;
+  minTokenProb: number;
+  noSpeechProb: number;
+  lowConfidence: boolean;
+  lowConfidenceSpans: AsrTokenSpan[];
+}
+
+export type VoiceTranscriptReviewMode = "off" | "low-confidence" | "always";
+// --- F2: Feedback language ---
+export type FeedbackLanguage = "auto" | "en" | "es" | "vi";
