@@ -69,6 +69,7 @@ interface UseVADRecorderOptions {
   onTranscriptionStart?: () => void;
   onTranscription?: (text: string, confidence?: AsrConfidence) => void;
   onTranscriptionSettled?: () => void;
+  onAudioClip?: (pcm: Float32Array, sampleRate: number) => void;
   onAmplitude?: (amplitude: number) => void;
   onAudioQuality?: (quality: AudioQualityPayload) => void;
   onError?: (message: string) => void;
@@ -111,6 +112,7 @@ export function useVADRecorder(
     onTranscriptionStart,
     onTranscription,
     onTranscriptionSettled,
+    onAudioClip,
     onAmplitude,
     onAudioQuality,
     onError,
@@ -141,6 +143,7 @@ export function useVADRecorder(
   const onTranscriptionStartRef = useRef(onTranscriptionStart);
   const onTranscriptionRef = useRef(onTranscription);
   const onTranscriptionSettledRef = useRef(onTranscriptionSettled);
+  const onAudioClipRef = useRef(onAudioClip);
   const onAmplitudeRef = useRef(onAmplitude);
   const onAudioQualityRef = useRef(onAudioQuality);
   const onErrorRef = useRef(onError);
@@ -167,6 +170,7 @@ export function useVADRecorder(
     onTranscriptionStartRef.current = onTranscriptionStart;
     onTranscriptionRef.current = onTranscription;
     onTranscriptionSettledRef.current = onTranscriptionSettled;
+    onAudioClipRef.current = onAudioClip;
     onAmplitudeRef.current = onAmplitude;
     onAudioQualityRef.current = onAudioQuality;
     onErrorRef.current = onError;
@@ -177,6 +181,7 @@ export function useVADRecorder(
     onTranscriptionStart,
     onTranscription,
     onTranscriptionSettled,
+    onAudioClip,
     onAmplitude,
     onAudioQuality,
     onError,
@@ -316,6 +321,7 @@ export function useVADRecorder(
             const transcriptionJob = transcriptionQueueRef.current.then(async () => {
               try {
                 const pcm = base64ToFloat32PCM(event.payload.audioBase64);
+                onAudioClipRef.current?.(pcm, event.payload.sampleRate || 16000);
                 const text = await transcribeAudio(pcm, {
                   language: "ja",
                   prompt: initialPromptRef.current,

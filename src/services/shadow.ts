@@ -1,3 +1,12 @@
+import {
+  analyzeJapaneseText,
+  hasKanji,
+  isTauriRuntime,
+  lookupJapaneseDictionary,
+  type DictionaryEntry,
+  type JapaneseAnalysis,
+  type JapaneseToken,
+} from "@/services/japanese";
 import type { Message, ShadowAttempt, ShadowAttemptResult, ShadowScript, ShadowTurn } from "@/types";
 
 export interface ShadowPair {
@@ -19,6 +28,15 @@ export interface ShadowAttemptSummary {
   skipped: number;
 }
 
+export interface ShadowKanaDeps {
+  analyzeText?: (text: string) => Promise<JapaneseAnalysis>;
+  lookupDictionary?: (
+    query: string,
+    options?: { readingHint?: string; limit?: number }
+  ) => Promise<DictionaryEntry[]>;
+  isTauri?: () => boolean;
+}
+
 function hasReadableHiragana(text: string | undefined): boolean {
   return typeof text === "string" && text.trim().length > 0;
 }
@@ -28,8 +46,33 @@ function hasSpeakerLabel(label: string | undefined): boolean {
 }
 
 const JAPANESE_PUNCTUATION_REGEX = /[\s\u3000。、！？!?,.・「」『』（）()\-[\]{}:;~〜…]/gu;
+const COMBINING_SMALL_KANA = new Set(["ゃ", "ゅ", "ょ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "ゎ"]);
 
-function katakanaToHiragana(text: string): string {
+const COMMON_READING_VARIANTS: Record<string, readonly string[]> = {
+  日本: ["にほん", "にっぽん"],
+  日本人: ["にほんじん", "にっぽんじん"],
+  日本語: ["にほんご", "にっぽんご"],
+  明日: ["あした", "あす", "みょうにち"],
+  今日: ["きょう", "こんにち"],
+  昨日: ["きのう", "さくじつ"],
+  私: ["わたし", "わたくし", "あたし"],
+  何: ["なに", "なん"],
+  一人: ["ひとり", "いちにん"],
+  二人: ["ふたり", "ににん"],
+  一日: ["いちにち", "ついたち"],
+  行く: ["いく", "ゆく"],
+  良い: ["いい", "よい"],
+  方: ["かた", "ほう"],
+  中: ["なか", "ちゅう", "じゅう"],
+  所: ["ところ", "しょ"],
+};
+
+const MAX_EXPECTED_CANDIDATES = 64;
+const MAX_TRANSCRIPT_CANDIDATES = 16;
+const DICT_READINGS_CACHE_MAX = 500;
+const dictReadingsCache = new Map<string, string[]>();
+
+export function katakanaToHiragana(text: string): string {
   return Array.from(text)
     .map((char) => {
       const code = char.charCodeAt(0);
@@ -47,8 +90,22 @@ export function normalizeShadowText(text: string): string {
     .trim();
 }
 
-function levenshteinDistance(a: string, b: string): number {
-  if (a === b) return 0;
+export function splitIntoMorae(text: string): string[] {
+  const chars = Array.from(text);
+  const morae: string[] = [];
+
+  for (const char of chars) {
+    if (COMBINING_SMALL_KANA.has(char) && morae.length > 0) {
+      morae[morae.length - 1] += char;
+    } else {
+      morae.push(char);
+    }
+  }
+
+  return morae;
+}
+
+function levenshteinMoraDistance(a: string[], b: string[]): number {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
 
@@ -74,10 +131,10 @@ function levenshteinDistance(a: string, b: string): number {
   return previous[b.length];
 }
 
-export function compareShadowAttempt(expectedText: string, transcript: string): ShadowComparison {
-  const normalizedExpected = normalizeShadowText(expectedText);
-  const normalizedTranscript = normalizeShadowText(transcript);
-
+function scoreNormalizedPair(
+  normalizedExpected: string,
+  normalizedTranscript: string
+): ShadowComparison {
   if (!normalizedTranscript) {
     return {
       normalizedExpected,
@@ -87,8 +144,19 @@ export function compareShadowAttempt(expectedText: string, transcript: string): 
     };
   }
 
-  const longestLength = Math.max(normalizedExpected.length, normalizedTranscript.length, 1);
-  const distance = levenshteinDistance(normalizedExpected, normalizedTranscript);
+  if (normalizedExpected === normalizedTranscript) {
+    return {
+      normalizedExpected,
+      normalizedTranscript,
+      similarity: 1,
+      result: "close",
+    };
+  }
+
+  const expectedMorae = splitIntoMorae(normalizedExpected);
+  const transcriptMorae = splitIntoMorae(normalizedTranscript);
+  const longestLength = Math.max(expectedMorae.length, transcriptMorae.length, 1);
+  const distance = levenshteinMoraDistance(expectedMorae, transcriptMorae);
   const similarity = Math.max(0, 1 - distance / longestLength);
 
   const result =
@@ -102,6 +170,253 @@ export function compareShadowAttempt(expectedText: string, transcript: string): 
     similarity,
     result,
   };
+}
+
+export function compareShadowAttempt(expectedText: string, transcript: string): ShadowComparison {
+  const normalizedExpected = normalizeShadowText(expectedText);
+  const normalizedTranscript = normalizeShadowText(transcript);
+  return scoreNormalizedPair(normalizedExpected, normalizedTranscript);
+}
+
+async function getDictionaryReadingsForSurface(
+  surface: string,
+  lookupFn: (
+    query: string,
+    options?: { readingHint?: string; limit?: number }
+  ) => Promise<DictionaryEntry[]>,
+  useCache: boolean
+): Promise<string[]> {
+  if (!hasKanji(surface)) {
+    return [];
+  }
+
+  if (useCache && dictReadingsCache.has(surface)) {
+    return dictReadingsCache.get(surface) ?? [];
+  }
+
+  try {
+    const entries = await lookupFn(surface, { limit: 10 });
+    const readings = new Set<string>();
+
+    for (const entry of entries) {
+      if (!entry.kanji.includes(surface)) {
+        continue;
+      }
+      for (const reading of entry.readings) {
+        const normalized = normalizeShadowText(reading);
+        if (normalized) {
+          readings.add(normalized);
+        }
+      }
+    }
+
+    const result = Array.from(readings);
+    if (useCache) {
+      if (dictReadingsCache.size >= DICT_READINGS_CACHE_MAX) {
+        const oldestKey = dictReadingsCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          dictReadingsCache.delete(oldestKey);
+        }
+      }
+      dictReadingsCache.set(surface, result);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+async function getValidTokenReadings(
+  token: JapaneseToken,
+  lookupFn: ((
+    query: string,
+    options?: { readingHint?: string; limit?: number }
+  ) => Promise<DictionaryEntry[]>) | null,
+  useCache: boolean
+): Promise<string[]> {
+  const readings = new Set<string>();
+
+  const primary = normalizeShadowText(token.reading ?? token.surface);
+  if (primary) {
+    readings.add(primary);
+  }
+
+  const builtIn = COMMON_READING_VARIANTS[token.surface];
+  if (builtIn) {
+    for (const variant of builtIn) {
+      const normalized = normalizeShadowText(variant);
+      if (normalized) {
+        readings.add(normalized);
+      }
+    }
+  }
+
+  if (token.pos === "助詞") {
+    if (token.surface === "は") readings.add("わ");
+    if (token.surface === "へ") readings.add("え");
+    if (token.surface === "を") readings.add("お");
+  }
+
+  if (lookupFn && hasKanji(token.surface)) {
+    const dictReadings = await getDictionaryReadingsForSurface(token.surface, lookupFn, useCache);
+    for (const reading of dictReadings) {
+      readings.add(reading);
+    }
+  }
+
+  return readings.size > 0 ? Array.from(readings) : [""];
+}
+
+function expandReadingCandidates(tokenReadings: string[][], maxCandidates: number): string[] {
+  let candidates = [""];
+
+  for (const options of tokenReadings) {
+    const uniqueOptions = options.length > 0 ? options : [""];
+    const next: string[] = [];
+    const seen = new Set<string>();
+
+    for (const prefix of candidates) {
+      for (const option of uniqueOptions) {
+        const combined = prefix + option;
+        if (!seen.has(combined)) {
+          seen.add(combined);
+          next.push(combined);
+          if (next.length >= maxCandidates) {
+            break;
+          }
+        }
+      }
+      if (next.length >= maxCandidates) {
+        break;
+      }
+    }
+
+    candidates = next;
+  }
+
+  return candidates;
+}
+
+export async function normalizeShadowToKana(
+  text: string,
+  deps?: ShadowKanaDeps
+): Promise<string> {
+  const fallback = normalizeShadowText(text);
+  if (!fallback) {
+    return "";
+  }
+
+  const checkTauri = deps?.isTauri ?? isTauriRuntime;
+  const analyzeFn = deps?.analyzeText ?? (checkTauri() ? analyzeJapaneseText : null);
+  if (!analyzeFn) {
+    return fallback;
+  }
+
+  try {
+    const analysis = await analyzeFn(text);
+    const normalized = normalizeShadowText(analysis.hiragana || text);
+    return normalized || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function compareShadowAttemptByKana(
+  expectedText: string,
+  transcript: string,
+  deps?: ShadowKanaDeps
+): Promise<ShadowComparison> {
+  const rawExpected = normalizeShadowText(expectedText);
+  const rawTranscript = normalizeShadowText(transcript);
+
+  if (!rawTranscript) {
+    return {
+      normalizedExpected: rawExpected,
+      normalizedTranscript: "",
+      similarity: 0,
+      result: "off",
+    };
+  }
+
+  // Exact normalized surface match is always a pass.
+  if (rawExpected === rawTranscript) {
+    return {
+      normalizedExpected: rawExpected,
+      normalizedTranscript: rawTranscript,
+      similarity: 1,
+      result: "close",
+    };
+  }
+
+  const checkTauri = deps?.isTauri ?? isTauriRuntime;
+  const canUseTauri = checkTauri();
+  const analyzeFn = deps?.analyzeText ?? (canUseTauri ? analyzeJapaneseText : null);
+  const lookupFn = deps?.lookupDictionary ?? (canUseTauri ? lookupJapaneseDictionary : null);
+  const useCache = !deps?.lookupDictionary;
+
+  if (!analyzeFn) {
+    return scoreNormalizedPair(rawExpected, rawTranscript);
+  }
+
+  try {
+    const [expectedAnalysis, transcriptAnalysis] = await Promise.all([
+      analyzeFn(expectedText),
+      analyzeFn(transcript),
+    ]);
+
+    const expectedTokenReadings =
+      expectedAnalysis.tokens.length > 0
+        ? await Promise.all(
+            expectedAnalysis.tokens.map((token) =>
+              getValidTokenReadings(token, lookupFn, useCache)
+            )
+          )
+        : [[normalizeShadowText(expectedAnalysis.hiragana || expectedText)]];
+
+    const transcriptTokenReadings =
+      transcriptAnalysis.tokens.length > 0
+        ? await Promise.all(
+            transcriptAnalysis.tokens.map((token) =>
+              getValidTokenReadings(token, lookupFn, useCache)
+            )
+          )
+        : [[normalizeShadowText(transcriptAnalysis.hiragana || transcript)]];
+
+    const expectedCandidates = expandReadingCandidates(
+      expectedTokenReadings,
+      MAX_EXPECTED_CANDIDATES
+    );
+    const transcriptCandidates = expandReadingCandidates(
+      transcriptTokenReadings,
+      MAX_TRANSCRIPT_CANDIDATES
+    );
+
+    const primaryExpected =
+      expectedCandidates[0] || normalizeShadowText(expectedAnalysis.hiragana || expectedText);
+    const primaryTranscript =
+      transcriptCandidates[0] || normalizeShadowText(transcriptAnalysis.hiragana || transcript);
+
+    let best = scoreNormalizedPair(primaryExpected, primaryTranscript);
+    if (best.similarity === 1) {
+      return best;
+    }
+
+    for (const expCandidate of expectedCandidates) {
+      for (const transCandidate of transcriptCandidates) {
+        const candidateScore = scoreNormalizedPair(expCandidate, transCandidate);
+        if (candidateScore.similarity > best.similarity) {
+          best = candidateScore;
+          if (best.similarity === 1) {
+            return best;
+          }
+        }
+      }
+    }
+
+    return best;
+  } catch {
+    return scoreNormalizedPair(rawExpected, rawTranscript);
+  }
 }
 
 export function getShadowPairs(script: ShadowScript): ShadowPair[] {

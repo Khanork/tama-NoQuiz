@@ -5,15 +5,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { JapaneseText } from "@/components/japanese/JapaneseText";
+import { PushToTalkControl } from "@/components/conversation/PushToTalkControl";
+import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
 import { useI18n } from "@/i18n";
 import { translateJapaneseText, translateJapaneseTextsBatch } from "@/services/claude";
+import { float32PCMToWavBlob, getSupportedMimeType } from "@/services/audio-utils";
 import { buildShadowSessionSenseiViewContext } from "@/services/sensei-context";
 import { generateDailyStudyPlan } from "@/services/study-plan";
 import {
-  compareShadowAttempt,
+  compareShadowAttemptByKana,
   getShadowPairs,
   summarizeShadowAttempts,
 } from "@/services/shadow";
@@ -23,6 +26,7 @@ import {
 } from "@/services/shadow-progression";
 import { initializeTTS, speak, stopCurrentAudio } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
+import { getVoiceInputMode, type VoiceInputMode } from "@/services/voice-input";
 import { getUserProfile, saveSession, updateUserProfile } from "@/services/storage";
 import type {
   Scenario,
@@ -31,7 +35,7 @@ import type {
   SenseiViewContext,
   Session,
 } from "@/types";
-import { Loader2, LogOut, Mic, RefreshCcw, SkipForward, Volume2 } from "lucide-react";
+import { Loader2, LogOut, Mic, Play, RefreshCcw, RotateCcw, SkipForward, Square, Volume2 } from "lucide-react";
 
 type ShadowPhase = ShadowProgressionPhase;
 
@@ -66,9 +70,13 @@ export function ShadowModeScreen({
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [retryingTranslationKey, setRetryingTranslationKey] = useState<string | null>(null);
   const [isTranslatingAll, setIsTranslatingAll] = useState(false);
+  const [voiceInputMode, setVoiceInputMode] = useState<VoiceInputMode>(getVoiceInputMode);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
+  const [isPlayingUserRecording, setIsPlayingUserRecording] = useState(false);
 
   const currentPairIndexRef = useRef(0);
   const phaseRef = useRef<ShadowPhase>("playing");
+  const turnEvalSeqRef = useRef(0);
   const sessionStartedAtRef = useRef(Date.now());
   const sessionSavedRef = useRef(false);
   const isListeningRef = useRef(false);
@@ -76,6 +84,12 @@ export function ShadowModeScreen({
   const startVADRef = useRef<((options?: { requireWhisperLoaded?: boolean }) => Promise<void>) | null>(null);
   const pauseVADRef = useRef<() => void>(() => {});
   const resumeVADRef = useRef<() => void>(() => {});
+  const recordedAudioUrlRef = useRef<string | null>(null);
+  const userAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const clipCaptureSeqRef = useRef(0);
 
   const currentPair = pairs[currentPairIndex] ?? null;
   const lastAttempt = attempts.at(-1) ?? null;
@@ -119,6 +133,111 @@ export function ShadowModeScreen({
     [scenario.title_ja, script.focusPhrases]
   );
 
+  const stopUserRecordingPlayback = useCallback(() => {
+    const player = userAudioPlayerRef.current;
+    if (player) {
+      player.pause();
+      player.currentTime = 0;
+      userAudioPlayerRef.current = null;
+    }
+    setIsPlayingUserRecording(false);
+  }, []);
+
+  const replaceRecordedAudioBlob = useCallback(
+    (blob: Blob | null) => {
+      stopUserRecordingPlayback();
+      if (recordedAudioUrlRef.current) {
+        URL.revokeObjectURL(recordedAudioUrlRef.current);
+        recordedAudioUrlRef.current = null;
+      }
+      if (blob && blob.size > 0) {
+        const nextUrl = URL.createObjectURL(blob);
+        recordedAudioUrlRef.current = nextUrl;
+        setRecordedAudioUrl(nextUrl);
+      } else {
+        setRecordedAudioUrl(null);
+      }
+    },
+    [stopUserRecordingPlayback]
+  );
+
+  const stopClipCapture = useCallback((discard: boolean = false) => {
+    clipCaptureSeqRef.current += 1;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== "inactive") {
+      if (discard) {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+      }
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore recorder stop race
+      }
+    }
+    if (discard) {
+      recordedChunksRef.current = [];
+      const stream = mediaStreamRef.current;
+      mediaStreamRef.current = null;
+      stream?.getTracks().forEach((track) => track.stop());
+    }
+  }, []);
+
+  const startClipCapture = useCallback(() => {
+    // Only run lightweight in-memory WebView MediaRecorder capture when local
+    // Whisper is active (cloud Whisper already provides PCM via onAudioClip).
+    if (
+      getTranscriptionEngine() !== "local" ||
+      typeof MediaRecorder === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+
+    stopClipCapture(true);
+    const seq = ++clipCaptureSeqRef.current;
+
+    void navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        if (clipCaptureSeqRef.current !== seq) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        mediaStreamRef.current = stream;
+        recordedChunksRef.current = [];
+        const mimeType = getSupportedMimeType();
+        const recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType })
+          : new MediaRecorder(stream);
+
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) {
+            recordedChunksRef.current.push(event.data);
+          }
+        };
+        recorder.onstop = () => {
+          const chunks = recordedChunksRef.current;
+          recordedChunksRef.current = [];
+          const activeStream = mediaStreamRef.current;
+          mediaStreamRef.current = null;
+          activeStream?.getTracks().forEach((track) => track.stop());
+          if (chunks.length > 0) {
+            const blob = new Blob(chunks, {
+              type: recorder.mimeType || mimeType || "audio/webm",
+            });
+            replaceRecordedAudioBlob(blob);
+          }
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start();
+      })
+      .catch(() => {
+        // Silently ignore if WebView mic capture is unavailable alongside cpal.
+      });
+  }, [replaceRecordedAudioBlob, stopClipCapture]);
+
   const {
     isListening,
     isSpeaking: userIsSpeaking,
@@ -128,15 +247,42 @@ export function ShadowModeScreen({
     stop: stopVAD,
     pause: pauseVAD,
     resume: resumeVAD,
+    isPushToTalkActive,
+    isPushToTalkFinalizing,
+    beginPushToTalk,
+    endPushToTalk,
   } = useVADRecorder({
+    recordingMode: voiceInputMode,
     initialPrompt: whisperInitialPrompt,
+    allowPromptMatch: true,
+    onSpeechStart: () => {
+      if (phaseRef.current === "waiting") {
+        startClipCapture();
+      }
+    },
     onSpeechEnd: () => {
+      stopClipCapture(false);
       if (phaseRef.current === "waiting") {
         setPhase("transcribing");
       }
     },
+    onSpeechCancelled: () => {
+      stopClipCapture(true);
+      if (phaseRef.current === "transcribing") {
+        setPhase("waiting");
+      }
+    },
+    onAudioClip: (pcm, sampleRate) => {
+      try {
+        const wavBlob = float32PCMToWavBlob(pcm, sampleRate);
+        replaceRecordedAudioBlob(wavBlob);
+      } catch {
+        // Ignore WAV encoding errors
+      }
+    },
     onTranscription: (text) => {
-      const pair = pairs[currentPairIndexRef.current];
+      const turnIndex = currentPairIndexRef.current;
+      const pair = pairs[turnIndex];
       if (!pair || (phaseRef.current !== "waiting" && phaseRef.current !== "transcribing")) {
         return;
       }
@@ -149,35 +295,110 @@ export function ShadowModeScreen({
       }
 
       pauseVADRef.current();
-      const comparison = compareShadowAttempt(pair.user.text, text);
-      setAttempts((prev) => [
-        ...prev,
-        {
-          turnIndex: currentPairIndexRef.current,
+      const evalSeq = ++turnEvalSeqRef.current;
+      const trimmedTranscript = text.trim();
+
+      void compareShadowAttemptByKana(pair.user.text, trimmedTranscript).then((comparison) => {
+        if (turnEvalSeqRef.current !== evalSeq || currentPairIndexRef.current !== turnIndex) {
+          return;
+        }
+        const nextAttempt: ShadowAttempt = {
+          turnIndex,
           expectedText: pair.user.text,
-          transcript: text.trim(),
+          transcript: trimmedTranscript,
           result: comparison.result,
           similarity: comparison.similarity,
           manualAdvance: false,
           timestamp: new Date().toISOString(),
-        },
-      ]);
-      const progression = resolveShadowProgression(
-        {
-          currentPairIndex: currentPairIndexRef.current,
-          phase: phaseRef.current,
-        },
-        "attempt-reviewed",
-        pairs.length
-      );
-      setPhase(progression.phase);
+        };
+        setAttempts((prev) => [
+          ...prev.filter((attempt) => attempt.turnIndex !== turnIndex),
+          nextAttempt,
+        ]);
+        const progression = resolveShadowProgression(
+          {
+            currentPairIndex: turnIndex,
+            phase: phaseRef.current,
+          },
+          "attempt-reviewed",
+          pairs.length
+        );
+        setPhase(progression.phase);
+      });
     },
     onAmplitude: () => {},
     onError: (message) => {
+      stopClipCapture(true);
       setError(message);
       setPhase((prev) => (prev === "transcribing" ? "waiting" : prev));
     },
   });
+
+  useEffect(() => {
+    const syncVoiceInputMode = () => setVoiceInputMode(getVoiceInputMode());
+    window.addEventListener("tama-config-changed", syncVoiceInputMode);
+    return () => {
+      window.removeEventListener("tama-config-changed", syncVoiceInputMode);
+    };
+  }, []);
+
+  const handlePushToTalkStart = useCallback(() => {
+    if (phaseRef.current !== "waiting") return;
+    stopCurrentAudio();
+    stopUserRecordingPlayback();
+    startClipCapture();
+    void beginPushToTalk({ resumeIfPaused: true });
+  }, [beginPushToTalk, startClipCapture, stopUserRecordingPlayback]);
+
+  const handlePushToTalkEnd = useCallback(() => {
+    stopClipCapture(false);
+    void endPushToTalk();
+  }, [endPushToTalk, stopClipCapture]);
+
+  useEffect(() => {
+    if (voiceInputMode !== "push-to-talk") {
+      return;
+    }
+
+    const isEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.code !== "Space" ||
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        isEditableTarget(event.target) ||
+        phaseRef.current !== "waiting"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      handlePushToTalkStart();
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || isEditableTarget(event.target)) {
+        return;
+      }
+      if (isPushToTalkActive) {
+        event.preventDefault();
+        handlePushToTalkEnd();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [handlePushToTalkEnd, handlePushToTalkStart, isPushToTalkActive, voiceInputMode]);
 
   useEffect(() => {
     currentPairIndexRef.current = currentPairIndex;
@@ -373,6 +594,9 @@ export function ShadowModeScreen({
 
   const startPair = useCallback(
     async (index: number) => {
+      turnEvalSeqRef.current += 1;
+      stopClipCapture(true);
+      replaceRecordedAudioBlob(null);
       const pair = pairs[index];
       if (!pair) {
         setPhase("complete");
@@ -383,11 +607,54 @@ export function ShadowModeScreen({
       setError(null);
       await playAssistantLine(pair.assistant.text);
     },
-    [pairs, playAssistantLine]
+    [pairs, playAssistantLine, replaceRecordedAudioBlob, stopClipCapture]
   );
+
+  const handleRetryCurrentTurn = useCallback(async () => {
+    if (!currentPair) return;
+    turnEvalSeqRef.current += 1;
+    stopCurrentAudio();
+    stopUserRecordingPlayback();
+    stopClipCapture(true);
+    replaceRecordedAudioBlob(null);
+    setError(null);
+    setAttempts((prev) => prev.filter((attempt) => attempt.turnIndex !== currentPairIndex));
+    await beginListening();
+  }, [
+    beginListening,
+    currentPair,
+    currentPairIndex,
+    replaceRecordedAudioBlob,
+    stopClipCapture,
+    stopUserRecordingPlayback,
+  ]);
+
+  const handleToggleUserRecordingPlayback = useCallback(() => {
+    if (!recordedAudioUrl) return;
+    if (isPlayingUserRecording) {
+      stopUserRecordingPlayback();
+      return;
+    }
+
+    stopCurrentAudio();
+    pauseVADRef.current();
+    const audio = new Audio(recordedAudioUrl);
+    userAudioPlayerRef.current = audio;
+    setIsPlayingUserRecording(true);
+    const cleanup = () => {
+      if (userAudioPlayerRef.current === audio) {
+        userAudioPlayerRef.current = null;
+      }
+      setIsPlayingUserRecording(false);
+    };
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+    void audio.play().catch(cleanup);
+  }, [isPlayingUserRecording, recordedAudioUrl, stopUserRecordingPlayback]);
 
   const moveToNextTurn = useCallback(async () => {
     stopCurrentAudio();
+    stopUserRecordingPlayback();
     const progression = resolveShadowProgression(
       {
         currentPairIndex,
@@ -406,14 +673,17 @@ export function ShadowModeScreen({
     if (progression.currentPairIndex !== currentPairIndex) {
       await startPair(progression.currentPairIndex);
     }
-  }, [currentPairIndex, pairs.length, phase, startPair]);
+  }, [currentPairIndex, pairs.length, phase, startPair, stopUserRecordingPlayback]);
 
   const handleManualAdvance = useCallback(async () => {
     if (!currentPair) return;
 
+    turnEvalSeqRef.current += 1;
+    stopClipCapture(true);
+    replaceRecordedAudioBlob(null);
     pauseVADRef.current();
     setAttempts((prev) => [
-      ...prev,
+      ...prev.filter((attempt) => attempt.turnIndex !== currentPairIndex),
       {
         turnIndex: currentPairIndex,
         expectedText: currentPair.user.text,
@@ -431,13 +701,14 @@ export function ShadowModeScreen({
     }
 
     await startPair(currentPairIndex + 1);
-  }, [currentPair, currentPairIndex, pairs.length, startPair]);
+  }, [currentPair, currentPairIndex, pairs.length, replaceRecordedAudioBlob, startPair, stopClipCapture]);
 
   const replayAssistantAudio = useCallback(async () => {
     if (!currentPair) return;
 
     const shouldResumeListening = phaseRef.current === "waiting";
     pauseVADRef.current();
+    stopUserRecordingPlayback();
     setIsReplayingLine(true);
     try {
       stopCurrentAudio();
@@ -455,7 +726,7 @@ export function ShadowModeScreen({
       }
       setIsReplayingLine(false);
     }
-  }, [currentPair, ensureTTSReady, t]);
+  }, [currentPair, ensureTTSReady, stopUserRecordingPlayback, t]);
 
   const resetSession = useCallback(async () => {
     sessionStartedAtRef.current = Date.now();
@@ -472,9 +743,15 @@ export function ShadowModeScreen({
 
     return () => {
       stopCurrentAudio();
+      stopUserRecordingPlayback();
+      stopClipCapture(true);
+      if (recordedAudioUrlRef.current) {
+        URL.revokeObjectURL(recordedAudioUrlRef.current);
+        recordedAudioUrlRef.current = null;
+      }
       void stopVAD();
     };
-  }, [resetSession, script.id, stopVAD]);
+  }, [resetSession, script.id, stopClipCapture, stopUserRecordingPlayback, stopVAD]);
 
   useEffect(() => {
     const pair = pairs[currentPairIndex] ?? null;
@@ -698,6 +975,10 @@ export function ShadowModeScreen({
     );
   }
 
+  const currentAttempt = attemptByTurn[currentPairIndex];
+  const currentReviewResult = currentAttempt ? getReviewResult(currentAttempt) : null;
+  const currentScorePercent = currentAttempt ? Math.round(currentAttempt.similarity * 100) : null;
+
   return (
     <div className="h-full overflow-y-auto p-3">
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 py-3">
@@ -709,7 +990,8 @@ export function ShadowModeScreen({
           <Badge variant="accent">
             {t("shadow.progressLabel", { current: currentPairIndex + 1, total: pairs.length })}
           </Badge>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <SpeechRateControl />
             <Button
               type="button"
               variant={showFurigana ? "secondary" : "outline"}
@@ -847,17 +1129,92 @@ export function ShadowModeScreen({
                 </Badge>
               )}
             </div>
+            {phase === "result" && currentAttempt && currentReviewResult && (
+              <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t("shadow.resultTitle")}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={getReviewBadgeVariant(currentReviewResult)}>
+                      {currentReviewResult === "pass"
+                        ? t("shadow.resultPass")
+                        : t("shadow.needsWorkBadge")}
+                    </Badge>
+                    {currentScorePercent !== null && (
+                      <Badge variant="outline" className="tabular-nums">
+                        {t("shadow.scoreLabel", { score: currentScorePercent })}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                {currentAttempt.transcript && (
+                  <p className="text-sm leading-relaxed">
+                    <span className="font-medium text-muted-foreground">
+                      {t("shadow.youSaidLabel")}:
+                    </span>{" "}
+                    <JapaneseText
+                      text={currentAttempt.transcript}
+                      showFurigana={showFurigana}
+                      sourceSession="shadow"
+                    />
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {currentReviewResult === "pass" ? t("shadow.passHint") : t("shadow.failHint")}
+                </p>
+                <div className="pt-1">
+                  {recordedAudioUrl ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleToggleUserRecordingPlayback}
+                    >
+                      {isPlayingUserRecording ? (
+                        <Square className="mr-1 size-3.5 fill-current" />
+                      ) : (
+                        <Play className="mr-1 size-3.5" />
+                      )}
+                      {isPlayingUserRecording
+                        ? t("shadow.playingYourRecording")
+                        : t("shadow.replayYourRecording")}
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {t("shadow.recordingPlaybackUnavailable")}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
+        {voiceInputMode === "push-to-talk" && (phase === "waiting" || phase === "transcribing") && (
+          <PushToTalkControl
+            active={isPushToTalkActive}
+            finalizing={isPushToTalkFinalizing}
+            disabled={!isListening || phase !== "waiting"}
+            onPressStart={handlePushToTalkStart}
+            onPressEnd={handlePushToTalkEnd}
+          />
+        )}
+
         <div className="flex flex-wrap gap-2">
           {phase === "result" ? (
-            <Button onClick={() => void moveToNextTurn()}>
-              <SkipForward className="mr-1 size-4" />
-              {currentPairIndex + 1 >= pairs.length
-                ? t("shadow.finishSession")
-                : t("shadow.nextTurn")}
-            </Button>
+            <>
+              <Button variant="outline" onClick={() => void handleRetryCurrentTurn()}>
+                <RotateCcw className="mr-1 size-4" />
+                {t("shadow.resultRetry")}
+              </Button>
+              <Button onClick={() => void moveToNextTurn()}>
+                <SkipForward className="mr-1 size-4" />
+                {currentPairIndex + 1 >= pairs.length
+                  ? t("shadow.finishSession")
+                  : t("shadow.nextTurn")}
+              </Button>
+            </>
           ) : (
             <Button variant="ghost" onClick={() => void handleManualAdvance()}>
               <SkipForward className="mr-1 size-4" />

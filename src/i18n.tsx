@@ -762,6 +762,11 @@ const EN_MESSAGES = {
   "settings.speechCreditTitle": "Silero VAD & whisper.cpp",
   "settings.speechCreditDescription": "On-device voice activity detection uses Silero VAD (MIT). Local speech-to-text transcription uses whisper.cpp (MIT) via whisper-rs (Unlicense).",
   "settings.providerLocal": "Local",
+  // --- F3: Shadow Mode UX ---
+  "shadow.scoreLabel": "{score}%",
+  "shadow.replayYourRecording": "Play your recording",
+  "shadow.playingYourRecording": "Playing your recording",
+  "shadow.recordingPlaybackUnavailable": "Your recording playback is unavailable in this mode.",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1515,6 +1520,11 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "settings.speechCreditTitle": "Silero VAD y whisper.cpp",
   "settings.speechCreditDescription": "La detección local de actividad de voz usa Silero VAD (MIT). La transcripción local de voz a texto usa whisper.cpp (MIT) mediante whisper-rs (Unlicense).",
   "settings.providerLocal": "Local",
+  // --- F3: Shadow Mode UX ---
+  "shadow.scoreLabel": "{score}%",
+  "shadow.replayYourRecording": "Escuchar tu grabación",
+  "shadow.playingYourRecording": "Reproduciendo tu grabación",
+  "shadow.recordingPlaybackUnavailable": "La reproducción de tu grabación no está disponible en este modo.",
 };
 
 const MESSAGES = {

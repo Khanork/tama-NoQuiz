@@ -45,6 +45,7 @@ import {
   type VoiceTranscriptReviewMode,
 } from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
+import { trackVocabularyUsage } from "@/services/tools";
 import type { Message, OngoingChat, SenseiViewContext, UserProfile } from "@/types";
 import { ArrowUp, Loader2, ClipboardCheck, LogOut, Mic, Keyboard, Square } from "lucide-react";
 import { OngoingFeedbackDialog } from "@/components/ongoing/OngoingFeedbackDialog";
@@ -186,6 +187,9 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
       };
       const withUser = [...messagesRef.current, userMessage];
       setMessages(withUser);
+      void trackVocabularyUsage(userMessage.content, { source: "user" }).catch((err) => {
+        console.error("Failed to track learner vocabulary usage:", err);
+      });
 
       const assistantId = crypto.randomUUID();
       const assistantTimestamp = new Date().toISOString();
@@ -230,6 +234,9 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
 
         const withAssistant = [...withUser, assistantMessage];
         setMessages(withAssistant);
+        void trackVocabularyUsage(response, { source: "assistant" }).catch((err) => {
+          console.error("Failed to track assistant vocabulary usage:", err);
+        });
 
         const updated: OngoingChat = {
           ...chat,
