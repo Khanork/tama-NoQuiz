@@ -26,6 +26,7 @@ const STORAGE_KEYS = {
 } as const;
 
 const CAPABILITY_CACHE_TTL_MS = 15 * 60 * 1000;
+export const OPENROUTER_CAPABILITIES_TIMEOUT_MS = 10_000;
 const capabilityCache = new Map<
   string,
   { fetchedAt: number; capabilities: OpenRouterModelCapabilities }
@@ -153,7 +154,7 @@ function parseOpenRouterModelCapabilities(value: unknown): OpenRouterModelCapabi
 
 export async function getOpenRouterModelCapabilities(
   modelId: string,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; signal?: AbortSignal }
 ): Promise<OpenRouterModelCapabilities> {
   const normalizedModelId = modelId.trim();
   if (!normalizedModelId || !normalizedModelId.includes("/")) {
@@ -173,14 +174,48 @@ export async function getOpenRouterModelCapabilities(
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/");
-  const response = await fetch(`https://openrouter.ai/api/v1/model/${encodedModelId}`);
-  if (!response.ok) {
-    throw new Error(`OpenRouter model lookup failed (HTTP ${response.status})`);
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("OpenRouter model lookup timed out"));
+  }, OPENROUTER_CAPABILITIES_TIMEOUT_MS);
+
+  let response: Response;
+  let bodyText: string;
+  try {
+    response = await fetch(`https://openrouter.ai/api/v1/model/${encodedModelId}`, {
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`OpenRouter model lookup failed (HTTP ${response.status})`);
+    }
+    bodyText = await response.text();
+  } catch (err) {
+    if (timedOut && !externalSignal?.aborted) {
+      throw new Error("OpenRouter model lookup timed out");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await response.text()) as unknown;
+    parsed = JSON.parse(bodyText) as unknown;
   } catch {
     throw new Error("OpenRouter returned invalid model metadata");
   }
