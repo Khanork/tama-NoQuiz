@@ -2,12 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useVADRecorder } from "@/hooks/useVADRecorder";
 import { usePushToTalkHotkey } from "@/hooks/usePushToTalkHotkey";
 import {
+  CONSECUTIVE_CLIPPING_TURNS_THRESHOLD,
   POST_TTS_ECHO_GUARD_MS,
   VOICE_CONTINUATION_GRACE_MS,
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
   isPushToTalkDisabled,
+  mergeAsrConfidences,
+  nextConsecutiveClippingCount,
+  shouldReviewTranscript,
   type VoiceConversationState,
 } from "@/lib/voice-turn";
 import {
@@ -17,7 +21,12 @@ import {
   type StreamingSpeaker,
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
-import type { VoiceInputMode } from "@/services/voice-input";
+import {
+  getVoiceTranscriptReviewMode,
+  type VoiceInputMode,
+  type VoiceTranscriptReviewMode,
+} from "@/services/voice-input";
+import type { AsrConfidence } from "@/types";
 
 export {
   POST_TTS_ECHO_GUARD_MS,
@@ -40,10 +49,23 @@ export interface VoiceTurnExecutionContext {
   ttsAvailable: boolean;
 }
 
+export interface VoiceTurnMetadata {
+  asrConfidence?: AsrConfidence;
+  rawAsrTranscript?: string;
+}
+
+export interface PendingVoiceReview {
+  rawTranscript: string;
+  confidence?: AsrConfidence;
+}
+
+export type AudioWarningKind = "clipping" | "device-error";
+
 export interface UseVoiceTurnControllerOptions {
   /** Whether voice capture/hotkeys are currently active on screen. */
   active: boolean;
   voiceInputMode: VoiceInputMode;
+  voiceTranscriptReviewMode?: VoiceTranscriptReviewMode;
   ttsAvailable: boolean;
   /** Optional contextual Japanese prompt passed to Whisper to bias domain vocabulary. */
   initialPrompt?: string;
@@ -54,7 +76,8 @@ export interface UseVoiceTurnControllerOptions {
    */
   onSubmitTurn: (
     transcript: string,
-    ctx: VoiceTurnExecutionContext
+    ctx: VoiceTurnExecutionContext,
+    meta?: VoiceTurnMetadata
   ) => Promise<string | undefined>;
   onError?: (message: string) => void;
 }
@@ -68,6 +91,7 @@ export interface StartVoiceOptions {
 export function useVoiceTurnController({
   active,
   voiceInputMode,
+  voiceTranscriptReviewMode,
   ttsAvailable,
   initialPrompt,
   onSubmitTurn,
@@ -76,9 +100,14 @@ export function useVoiceTurnController({
   const [conversationState, setConversationState] =
     useState<VoiceConversationState>("idle");
   const [amplitude, setAmplitude] = useState(0);
+  const [pendingReview, setPendingReview] = useState<PendingVoiceReview | null>(null);
+  const [audioWarning, setAudioWarning] = useState<AudioWarningKind | null>(null);
 
   const activeRef = useRef(active);
   const ttsAvailableRef = useRef(ttsAvailable);
+  const reviewModeRef = useRef<VoiceTranscriptReviewMode>(
+    voiceTranscriptReviewMode ?? getVoiceTranscriptReviewMode()
+  );
   const onSubmitTurnRef = useRef(onSubmitTurn);
   const onErrorRef = useRef(onError);
 
@@ -89,9 +118,12 @@ export function useVoiceTurnController({
   const voiceTurnInFlightRef = useRef(false);
   const voiceSpeechActiveRef = useRef(false);
   const pendingTranscriptPartsRef = useRef<string[]>([]);
+  const pendingConfidencesRef = useRef<Array<AsrConfidence | undefined>>([]);
   const pendingTranscriptionsRef = useRef(0);
   const continuationElapsedRef = useRef(false);
   const continuationTimerRef = useRef<number | null>(null);
+  const consecutiveClippingRef = useRef(0);
+  const pendingReviewRef = useRef<PendingVoiceReview | null>(null);
 
   // Refs for VAD controls so callbacks can pause/resume synchronously without waiting for React effects.
   const pauseVADRef = useRef<() => void>(() => {});
@@ -105,6 +137,10 @@ export function useVoiceTurnController({
   useEffect(() => {
     ttsAvailableRef.current = ttsAvailable;
   }, [ttsAvailable]);
+
+  useEffect(() => {
+    reviewModeRef.current = voiceTranscriptReviewMode ?? getVoiceTranscriptReviewMode();
+  }, [voiceTranscriptReviewMode]);
 
   useEffect(() => {
     onSubmitTurnRef.current = onSubmitTurn;
@@ -133,14 +169,21 @@ export function useVoiceTurnController({
     }
   }, []);
 
+  const setPendingReviewSync = useCallback((next: PendingVoiceReview | null) => {
+    pendingReviewRef.current = next;
+    setPendingReview(next);
+  }, []);
+
   const resetPendingTurn = useCallback(() => {
     clearContinuationTimer();
     voiceSpeechActiveRef.current = false;
     pendingTranscriptPartsRef.current = [];
+    pendingConfidencesRef.current = [];
     pendingTranscriptionsRef.current = 0;
     continuationElapsedRef.current = false;
     voiceTurnInFlightRef.current = false;
-  }, [clearContinuationTimer]);
+    setPendingReviewSync(null);
+  }, [clearContinuationTimer, setPendingReviewSync]);
 
   const waitEchoGuard = useCallback(async (token: number) => {
     await new Promise((resolve) => window.setTimeout(resolve, POST_TTS_ECHO_GUARD_MS));
@@ -216,6 +259,7 @@ export function useVoiceTurnController({
         },
       };
 
+      let completedNormally = false;
       try {
         const replyText = await runTurn(ctx);
         const activeSpeaker = speaker as StreamingSpeaker | null;
@@ -235,6 +279,7 @@ export function useVoiceTurnController({
           if (sessionTokenRef.current !== token || turnAbort.signal.aborted) {
             return false;
           }
+          completedNormally = true;
           if (activeSpeaker.hasStartedSpeaking) {
             const stillValid = await waitEchoGuard(token);
             if (stillValid) {
@@ -245,12 +290,20 @@ export function useVoiceTurnController({
           return true;
         }
 
+        completedNormally = true;
         if (replyText && ttsAvailableRef.current) {
           return await speakWithEchoGuard(replyText, token);
         }
 
         return sessionTokenRef.current === token && !turnAbort.signal.aborted;
       } finally {
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (
+          activeSpeaker &&
+          (!completedNormally || turnAbort.signal.aborted || sessionTokenRef.current !== token)
+        ) {
+          activeSpeaker.abort();
+        }
         if (activeTurnAbortRef.current === turnAbort) {
           activeTurnAbortRef.current = null;
         }
@@ -260,10 +313,10 @@ export function useVoiceTurnController({
   );
 
   const respondToVoiceTurn = useCallback(
-    async (transcript: string, token: number) => {
+    async (transcript: string, token: number, meta?: VoiceTurnMetadata) => {
       try {
         await executeStreamedVoiceTurn(token, (ctx) =>
-          onSubmitTurnRef.current(transcript, ctx)
+          onSubmitTurnRef.current(transcript, ctx, meta)
         );
       } finally {
         if (sessionTokenRef.current === token) {
@@ -286,7 +339,7 @@ export function useVoiceTurnController({
     if (
       !canFinalizeVoiceTurn({
         isInactive: !activeRef.current,
-        turnInFlight: voiceTurnInFlightRef.current,
+        turnInFlight: voiceTurnInFlightRef.current || pendingReviewRef.current !== null,
         speechActive: voiceSpeechActiveRef.current,
         continuationElapsed: continuationElapsedRef.current,
         pendingTranscriptions: pendingTranscriptionsRef.current,
@@ -299,18 +352,73 @@ export function useVoiceTurnController({
     continuationElapsedRef.current = false;
 
     const transcript = combineTranscriptParts(pendingTranscriptPartsRef.current);
+    const confidence = mergeAsrConfidences(pendingConfidencesRef.current);
     pendingTranscriptPartsRef.current = [];
+    pendingConfidencesRef.current = [];
 
     if (!transcript) {
       setStateSync("listening");
       return;
     }
 
+    if (shouldReviewTranscript(reviewModeRef.current, confidence)) {
+      pauseVADRef.current();
+      setAmplitude(0);
+      setPendingReviewSync({ rawTranscript: transcript, confidence });
+      setStateSync("reviewing");
+      return;
+    }
+
     voiceTurnInFlightRef.current = true;
     pauseVADRef.current();
     setStateSync("thinking");
-    void respondToVoiceTurn(transcript, token);
-  }, [clearContinuationTimer, respondToVoiceTurn, setStateSync]);
+    void respondToVoiceTurn(transcript, token, { asrConfidence: confidence });
+  }, [clearContinuationTimer, respondToVoiceTurn, setPendingReviewSync, setStateSync]);
+
+  const confirmReview = useCallback(
+    (editedText: string) => {
+      const review = pendingReviewRef.current;
+      if (!review || !activeRef.current) return;
+
+      const trimmed = editedText.trim();
+      setPendingReviewSync(null);
+      if (!trimmed) {
+        resumeVADRef.current();
+        setStateSync("listening");
+        return;
+      }
+
+      const wasEdited = trimmed !== review.rawTranscript.trim();
+      const token = sessionTokenRef.current;
+      voiceTurnInFlightRef.current = true;
+      pauseVADRef.current();
+      setStateSync("thinking");
+      void respondToVoiceTurn(trimmed, token, {
+        asrConfidence: review.confidence,
+        rawAsrTranscript: wasEdited ? review.rawTranscript : undefined,
+      });
+    },
+    [respondToVoiceTurn, setPendingReviewSync, setStateSync]
+  );
+
+  const cancelReview = useCallback(() => {
+    if (!pendingReviewRef.current) return;
+    resetPendingTurn();
+    setAmplitude(0);
+    if (activeRef.current && isListeningRef.current) {
+      resumeVADRef.current();
+      setStateSync("listening");
+    } else {
+      setStateSync("idle");
+    }
+  }, [resetPendingTurn, setStateSync]);
+
+  const reRecordReview = cancelReview;
+
+  const dismissAudioWarning = useCallback(() => {
+    consecutiveClippingRef.current = 0;
+    setAudioWarning(null);
+  }, []);
 
   const scheduleVoiceTurnFinalization = useCallback(() => {
     clearContinuationTimer();
@@ -322,13 +430,17 @@ export function useVoiceTurnController({
     }, VOICE_CONTINUATION_GRACE_MS);
   }, [clearContinuationTimer, finalizePendingVoiceTurn]);
 
-  const handleVoiceTranscription = useCallback((transcript: string) => {
-    if (!activeRef.current || voiceTurnInFlightRef.current) return;
-    const trimmed = transcript.trim();
-    if (trimmed) {
-      pendingTranscriptPartsRef.current.push(trimmed);
-    }
-  }, []);
+  const handleVoiceTranscription = useCallback(
+    (transcript: string, confidence?: AsrConfidence) => {
+      if (!activeRef.current || voiceTurnInFlightRef.current || pendingReviewRef.current) return;
+      const trimmed = transcript.trim();
+      if (trimmed) {
+        pendingTranscriptPartsRef.current.push(trimmed);
+        pendingConfidencesRef.current.push(confidence);
+      }
+    },
+    []
+  );
 
   const {
     isListening,
@@ -400,12 +512,25 @@ export function useVoiceTurnController({
       finalizePendingVoiceTurn();
     },
     onAmplitude: setAmplitude,
+    onAudioQuality: (quality) => {
+      consecutiveClippingRef.current = nextConsecutiveClippingCount(
+        consecutiveClippingRef.current,
+        quality.isClipping
+      );
+      if (consecutiveClippingRef.current >= CONSECUTIVE_CLIPPING_TURNS_THRESHOLD) {
+        setAudioWarning("clipping");
+      }
+    },
     onError: (message) => {
+      if (/(audio|microphone|mic|stream|disconnected|device)/i.test(message)) {
+        setAudioWarning("device-error");
+      }
       onErrorRef.current?.(message);
       if (
         activeRef.current &&
         !voiceTurnInFlightRef.current &&
-        !voiceSpeechActiveRef.current
+        !voiceSpeechActiveRef.current &&
+        !pendingReviewRef.current
       ) {
         setStateSync("listening");
       }
@@ -645,5 +770,11 @@ export function useVoiceTurnController({
     replayMessageAudio,
     resetPendingTurn,
     setConversationState: setStateSync,
+    pendingReview,
+    confirmReview,
+    reRecordReview,
+    cancelReview,
+    audioWarning,
+    dismissAudioWarning,
   };
 }
