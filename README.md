@@ -1,4 +1,4 @@
-a# Tama Desktop
+# Tama Desktop
 
 ![Tama Desktop screenshot](./tama-screen-01.png)
 
@@ -489,6 +489,32 @@ VOICEVOX:四国めたん
 - [VOICEVOX software terms](https://voicevox.hiroshiba.jp/term/)
 - [VOICEVOX characters and voice terms](https://voicevox.hiroshiba.jp/)
 - [VOICEVOX engine source and license](https://github.com/VOICEVOX/voicevox_engine)
+
+### JMdict / EDRDG & Lindera IPADIC
+
+Offline Japanese dictionary data is derived from JMdict (Electronic Dictionary
+Research and Development Group, EDRDG) via
+[jmdict-simplified](https://github.com/scriptin/jmdict-simplified) and is
+licensed under [Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/)
+([EDRDG license](https://www.edrdg.org/edrdg/licence.html)).
+
+Japanese morphological tokenization uses [Lindera](https://github.com/lindera/lindera)
+(MIT) with the embedded `mecab-ipadic-2.7.0-20070801` dictionary (NAIST / ICOT Free Software):
+
+> NO WARRANTY: The program was produced on an experimental basis in the course of
+> the research and development conducted during the project and is provided to
+> users as so produced on an experimental basis. Accordingly, the program is
+> provided without any warranty whatsoever, whether express, implied, statutory
+> or otherwise. The term "warranty" used herein includes, but is not limited to,
+> merchantability, fitness for a particular purpose, non-infringement, and
+> absence of defects.
+
+### Local Speech Recognition & Voice Activity Detection
+
+- [Silero VAD](https://github.com/snakers4/silero-vad) — MIT License
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) — MIT License (bound via [whisper-rs](https://github.com/tazz4843/whisper-rs), Unlicense)
+
+See [src-tauri/resources/THIRD_PARTY_NOTICES.txt](./src-tauri/resources/THIRD_PARTY_NOTICES.txt) for complete third-party notices.
 
 ## License And Trademarks
 
