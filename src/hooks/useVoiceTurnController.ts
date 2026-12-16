@@ -394,7 +394,7 @@ export function useVoiceTurnController({
       pauseVADRef.current();
       setStateSync("thinking");
       void respondToVoiceTurn(trimmed, token, {
-        asrConfidence: review.confidence,
+        asrConfidence: wasEdited ? undefined : review.confidence,
         rawAsrTranscript: wasEdited ? review.rawTranscript : undefined,
       });
     },
