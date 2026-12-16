@@ -58,6 +58,7 @@ import {
   type PromptVocabHint,
 } from "@/services/claude";
 import { getDueVocabulary, getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
+import { trackVocabularyUsage } from "@/services/tools";
 import type { Message, Scenario, ScenarioRunMode, SenseiViewContext, ShadowScript, UserProfile } from "@/types";
 import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw, Square } from "lucide-react";
 
@@ -277,6 +278,9 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
       };
       const allMessages = [...messagesRef.current, userMessage];
       setMessages(allMessages);
+      void trackVocabularyUsage(userMessage.content, { source: "user" }).catch((err) => {
+        console.error("Failed to track learner vocabulary usage:", err);
+      });
 
       const assistantId = crypto.randomUUID();
       const assistantTimestamp = new Date().toISOString();
