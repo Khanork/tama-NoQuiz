@@ -8,9 +8,12 @@ import { VoiceVisualizer } from "@/components/conversation/VoiceVisualizer";
 import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { PushToTalkControl } from "@/components/conversation/PushToTalkControl";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
+import { VoiceTranscriptReviewBar } from "@/components/conversation/VoiceTranscriptReviewBar";
+import { AudioWarningBanner } from "@/components/conversation/AudioWarningBanner";
 import {
   useVoiceTurnController,
   type VoiceTurnExecutionContext,
+  type VoiceTurnMetadata,
 } from "@/hooks/useVoiceTurnController";
 import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useI18n } from "@/i18n";
@@ -34,7 +37,13 @@ import {
   type StreamingSpeaker,
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
-import { getVoiceInputMode } from "@/services/voice-input";
+import {
+  cycleVoiceTranscriptReviewMode,
+  getVoiceInputMode,
+  getVoiceTranscriptReviewMode,
+  setVoiceTranscriptReviewMode,
+  type VoiceTranscriptReviewMode,
+} from "@/services/voice-input";
 import { getOngoingChat, saveOngoingChat, getUserProfile } from "@/services/storage";
 import type { Message, OngoingChat, SenseiViewContext, UserProfile } from "@/types";
 import { ArrowUp, Loader2, ClipboardCheck, LogOut, Mic, Keyboard, Square } from "lucide-react";
@@ -61,6 +70,9 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [inputMode, setInputMode] = useState<InputMode>("text");
   const [voiceInputMode] = useState(getVoiceInputMode);
+  const [voiceTranscriptReviewMode, setReviewModeState] = useState<VoiceTranscriptReviewMode>(
+    getVoiceTranscriptReviewMode
+  );
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [draftMessage, setDraftMessage] = useState("");
 
@@ -91,6 +103,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   useEffect(() => {
     initializeTTS().then((r) => setTtsAvailable(r.available)).catch(() => {});
     getUserProfile().then(setUserProfile);
+  }, []);
+
+  useEffect(() => {
+    const syncReviewMode = () => setReviewModeState(getVoiceTranscriptReviewMode());
+    window.addEventListener("tama-config-changed", syncReviewMode);
+    return () => window.removeEventListener("tama-config-changed", syncReviewMode);
   }, []);
 
   useEffect(() => {
@@ -146,6 +164,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
         signal?: AbortSignal;
         onSentence?: (sentence: string) => void;
         onAssistantMessageId?: (id: string) => void;
+        voiceMeta?: VoiceTurnMetadata;
       }
     ) => {
       if (!text.trim() || !chat) return;
@@ -158,6 +177,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
         role: "user",
         content: text.trim(),
         timestamp: new Date().toISOString(),
+        ...(streamOpts?.voiceMeta?.asrConfidence
+          ? { asrConfidence: streamOpts.voiceMeta.asrConfidence }
+          : {}),
+        ...(streamOpts?.voiceMeta?.rawAsrTranscript
+          ? { rawAsrTranscript: streamOpts.voiceMeta.rawAsrTranscript }
+          : {}),
       };
       const withUser = [...messagesRef.current, userMessage];
       setMessages(withUser);
@@ -240,6 +265,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
 
       let assistantId: string | null = null;
       let speaker: StreamingSpeaker | null = null;
+      let completedNormally = false;
 
       try {
         await sendAndRespond(text, {
@@ -275,7 +301,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
             }
           }
         }
+        completedNormally = true;
       } finally {
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (activeSpeaker && (!completedNormally || controller.signal.aborted || sessionEndedRef.current)) {
+          activeSpeaker.abort();
+        }
         if (activeTextAbortRef.current === controller) {
           activeTextAbortRef.current = null;
         }
@@ -287,11 +318,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
 
   // --- Voice mode handler ---
   const handleVoiceSubmitTurn = useCallback(
-    async (transcript: string, ctx: VoiceTurnExecutionContext) => {
+    async (transcript: string, ctx: VoiceTurnExecutionContext, meta?: VoiceTurnMetadata) => {
       if (sessionEndedRef.current) return undefined;
       const result = await sendAndRespond(transcript, {
         signal: ctx.signal,
         onSentence: ctx.speakSentence,
+        voiceMeta: meta,
       });
       if (sessionEndedRef.current || ctx.signal.aborted) return undefined;
       return result?.response;
@@ -323,9 +355,16 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     startVoice,
     stopVoice,
     replayMessageAudio,
+    pendingReview,
+    confirmReview,
+    reRecordReview,
+    cancelReview,
+    audioWarning,
+    dismissAudioWarning,
   } = useVoiceTurnController({
     active: inputMode === "voice",
     voiceInputMode,
+    voiceTranscriptReviewMode,
     ttsAvailable,
     initialPrompt: whisperInitialPrompt,
     onSubmitTurn: handleVoiceSubmitTurn,
@@ -423,9 +462,18 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   // ── Voice mode layout ──
   if (inputMode === "voice") {
     const hasTranscript = showCaptions && messages.length > 0;
+    const reviewQuickModeLabel =
+      voiceTranscriptReviewMode === "always"
+        ? t("voiceReview.quickModeAlways")
+        : voiceTranscriptReviewMode === "off"
+          ? t("voiceReview.quickModeOff")
+          : t("voiceReview.quickModeLowConfidence");
 
     return (
       <div className="flex flex-col h-screen max-w-3xl mx-auto overflow-hidden">
+        {audioWarning && (
+          <AudioWarningBanner kind={audioWarning} onDismiss={dismissAudioWarning} />
+        )}
         {error && (
           <Alert variant="destructive" className="mx-4 mt-2 mb-0">
             <AlertDescription>{error}</AlertDescription>
@@ -474,6 +522,16 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
           </div>
         </div>
 
+        {voiceConvState === "reviewing" && pendingReview && (
+          <VoiceTranscriptReviewBar
+            rawTranscript={pendingReview.rawTranscript}
+            confidence={pendingReview.confidence}
+            onConfirm={confirmReview}
+            onReRecord={reRecordReview}
+            onCancel={cancelReview}
+          />
+        )}
+
         {voiceInputMode === "push-to-talk" && (
           <PushToTalkControl
             active={isPushToTalkActive}
@@ -492,6 +550,18 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
             </Button>
           )}
           <SpeechRateControl />
+          <Button
+            variant={voiceTranscriptReviewMode === "off" ? "ghost" : "secondary"}
+            size="sm"
+            onClick={() => {
+              const next = cycleVoiceTranscriptReviewMode(voiceTranscriptReviewMode);
+              setVoiceTranscriptReviewMode(next);
+              setReviewModeState(next);
+            }}
+            title={t("voiceReview.settingDescription")}
+          >
+            {t("voiceReview.quickToggleLabel", { mode: reviewQuickModeLabel })}
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}
           </Button>

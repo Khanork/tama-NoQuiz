@@ -12,6 +12,8 @@ import { VoiceVisualizer } from "@/components/conversation/VoiceVisualizer";
 import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { MessageBubble } from "@/components/conversation/MessageBubble";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
+import { VoiceTranscriptReviewBar } from "@/components/conversation/VoiceTranscriptReviewBar";
+import { AudioWarningBanner } from "@/components/conversation/AudioWarningBanner";
 import { BrailleLoader } from "@/components/ui/braille-loader";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
@@ -19,6 +21,7 @@ import { localizeScenario } from "@/data/scenarios";
 import {
   useVoiceTurnController,
   type VoiceTurnExecutionContext,
+  type VoiceTurnMetadata,
 } from "@/hooks/useVoiceTurnController";
 import { useShowFurigana } from "@/hooks/useShowFurigana";
 import { useI18n } from "@/i18n";
@@ -37,7 +40,13 @@ import {
   type StreamingSpeaker,
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
-import { getVoiceInputMode } from "@/services/voice-input";
+import {
+  cycleVoiceTranscriptReviewMode,
+  getVoiceInputMode,
+  getVoiceTranscriptReviewMode,
+  setVoiceTranscriptReviewMode,
+  type VoiceTranscriptReviewMode,
+} from "@/services/voice-input";
 import {
   buildScenarioPrompt,
   generateShadowScript,
@@ -69,6 +78,9 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   const [runMode, setRunMode] = useState<ScenarioRunMode>("conversation");
   const [inputMode, setInputMode] = useState<InputMode>("voice");
   const [voiceInputMode] = useState(getVoiceInputMode);
+  const [voiceTranscriptReviewMode, setReviewModeState] = useState<VoiceTranscriptReviewMode>(
+    getVoiceTranscriptReviewMode
+  );
   const [ttsStatus, setTtsStatus] = useState<{
     available: boolean;
     speakerName: string;
@@ -97,6 +109,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   useEffect(() => {
     getUserProfile().then(setUserProfile).catch(console.error);
     getDueVocabulary(6).then(setPromptDueVocab).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const syncReviewMode = () => setReviewModeState(getVoiceTranscriptReviewMode());
+    window.addEventListener("tama-config-changed", syncReviewMode);
+    return () => window.removeEventListener("tama-config-changed", syncReviewMode);
   }, []);
 
   useEffect(() => {
@@ -237,6 +255,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         signal?: AbortSignal;
         onSentence?: (sentence: string) => void;
         onAssistantMessageId?: (id: string) => void;
+        voiceMeta?: VoiceTurnMetadata;
       }
     ): Promise<{ response: string; assistantMessage: Message } | undefined> => {
       if (!text.trim()) return undefined;
@@ -249,6 +268,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         role: "user",
         content: text.trim(),
         timestamp: new Date().toISOString(),
+        ...(streamOpts?.voiceMeta?.asrConfidence
+          ? { asrConfidence: streamOpts.voiceMeta.asrConfidence }
+          : {}),
+        ...(streamOpts?.voiceMeta?.rawAsrTranscript
+          ? { rawAsrTranscript: streamOpts.voiceMeta.rawAsrTranscript }
+          : {}),
       };
       const allMessages = [...messagesRef.current, userMessage];
       setMessages(allMessages);
@@ -350,11 +375,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   );
 
   const handleVoiceSubmitTurn = useCallback(
-    async (transcript: string, ctx: VoiceTurnExecutionContext) => {
+    async (transcript: string, ctx: VoiceTurnExecutionContext, meta?: VoiceTurnMetadata) => {
       if (sessionEndedRef.current) return undefined;
       const result = await sendAndRespond(transcript, {
         signal: ctx.signal,
         onSentence: ctx.speakSentence,
+        voiceMeta: meta,
       });
       if (sessionEndedRef.current || ctx.signal.aborted) return undefined;
       return result?.response;
@@ -371,6 +397,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
       let assistantId: string | null = null;
       let speaker: StreamingSpeaker | null = null;
+      let completedNormally = false;
 
       try {
         await sendAndRespond(text, {
@@ -406,7 +433,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
             }
           }
         }
+        completedNormally = true;
       } finally {
+        const activeSpeaker = speaker as StreamingSpeaker | null;
+        if (activeSpeaker && (!completedNormally || controller.signal.aborted || sessionEndedRef.current)) {
+          activeSpeaker.abort();
+        }
         if (activeTextAbortRef.current === controller) {
           activeTextAbortRef.current = null;
         }
@@ -447,9 +479,16 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     resumeListening,
     runStreamedVoiceTurn,
     replayMessageAudio,
+    pendingReview,
+    confirmReview,
+    reRecordReview,
+    cancelReview,
+    audioWarning,
+    dismissAudioWarning,
   } = useVoiceTurnController({
     active: inputMode === "voice" && started && runMode === "conversation",
     voiceInputMode,
+    voiceTranscriptReviewMode,
     ttsAvailable: ttsStatus.available,
     initialPrompt: whisperInitialPrompt,
     onSubmitTurn: handleVoiceSubmitTurn,
@@ -515,7 +554,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
         scenario,
         locale,
         inputMode,
-        conversationState,
+        conversationState: conversationState === "reviewing" ? "transcribing" : conversationState,
         started,
         messages,
       })
@@ -608,6 +647,7 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           const controller = new AbortController();
           activeTextAbortRef.current = controller;
           let speaker: StreamingSpeaker | null = null;
+          let completedNormally = false;
           try {
             const onSentence = ttsStatus.available
               ? (sentence: string) => {
@@ -649,7 +689,12 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
                 if (!controller.signal.aborted) console.error("TTS error:", err);
               }
             }
+            completedNormally = true;
           } finally {
+            const activeSpeaker = speaker as StreamingSpeaker | null;
+            if (activeSpeaker && (!completedNormally || controller.signal.aborted || sessionEndedRef.current)) {
+              activeSpeaker.abort();
+            }
             if (activeTextAbortRef.current === controller) {
               activeTextAbortRef.current = null;
             }
@@ -907,9 +952,18 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   // ── Voice mode ──
   if (inputMode === "voice") {
     const hasTranscript = showCaptions && messages.length > 0;
+    const reviewQuickModeLabel =
+      voiceTranscriptReviewMode === "always"
+        ? t("voiceReview.quickModeAlways")
+        : voiceTranscriptReviewMode === "off"
+          ? t("voiceReview.quickModeOff")
+          : t("voiceReview.quickModeLowConfidence");
 
     return (
       <div className="flex h-full flex-col max-w-3xl mx-auto overflow-hidden">
+        {audioWarning && (
+          <AudioWarningBanner kind={audioWarning} onDismiss={dismissAudioWarning} />
+        )}
         {error && (
           <Alert variant="destructive" className="mx-4 mt-2 mb-0">
             <AlertDescription>{error}</AlertDescription>
@@ -958,6 +1012,16 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           </div>
         </div>
 
+        {conversationState === "reviewing" && pendingReview && (
+          <VoiceTranscriptReviewBar
+            rawTranscript={pendingReview.rawTranscript}
+            confidence={pendingReview.confidence}
+            onConfirm={confirmReview}
+            onReRecord={reRecordReview}
+            onCancel={cancelReview}
+          />
+        )}
+
         {voiceInputMode === "push-to-talk" && (
           <PushToTalkControl
             active={isPushToTalkActive}
@@ -976,6 +1040,18 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
             </Button>
           )}
           <SpeechRateControl />
+          <Button
+            variant={voiceTranscriptReviewMode === "off" ? "ghost" : "secondary"}
+            size="sm"
+            onClick={() => {
+              const next = cycleVoiceTranscriptReviewMode(voiceTranscriptReviewMode);
+              setVoiceTranscriptReviewMode(next);
+              setReviewModeState(next);
+            }}
+            title={t("voiceReview.settingDescription")}
+          >
+            {t("voiceReview.quickToggleLabel", { mode: reviewQuickModeLabel })}
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => setShowCaptions(!showCaptions)}>
             {showCaptions ? t("scenario.hideTranscript") : t("scenario.showTranscript")}
           </Button>

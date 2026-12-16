@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONSECUTIVE_CLIPPING_TURNS_THRESHOLD,
   POST_TTS_ECHO_GUARD_MS,
   VOICE_CONTINUATION_GRACE_MS,
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
   isPushToTalkDisabled,
+  nextConsecutiveClippingCount,
 } from "@/lib/voice-turn";
 
 describe("useVoiceTurnController helpers", () => {
@@ -96,5 +98,30 @@ describe("useVoiceTurnController helpers", () => {
         isPushToTalkFinalizing: true,
       })
     ).toBe(true);
+    expect(
+      isPushToTalkDisabled({
+        conversationState: "reviewing",
+        isListening: true,
+        isPushToTalkFinalizing: false,
+      })
+    ).toBe(true);
+    expect(canInterruptVoiceTurn("reviewing")).toBe(false);
+  });
+
+  it("tracks consecutive clipping turns and resets on a clean turn", () => {
+    expect(CONSECUTIVE_CLIPPING_TURNS_THRESHOLD).toBe(2);
+
+    let streak = 0;
+    streak = nextConsecutiveClippingCount(streak, true);
+    expect(streak).toBe(1);
+    expect(streak >= CONSECUTIVE_CLIPPING_TURNS_THRESHOLD).toBe(false);
+
+    streak = nextConsecutiveClippingCount(streak, true);
+    expect(streak).toBe(2);
+    expect(streak >= CONSECUTIVE_CLIPPING_TURNS_THRESHOLD).toBe(true);
+
+    // Clean turn resets the streak
+    streak = nextConsecutiveClippingCount(streak, false);
+    expect(streak).toBe(0);
   });
 });
