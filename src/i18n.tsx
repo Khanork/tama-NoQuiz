@@ -727,6 +727,15 @@ const EN_MESSAGES = {
   "sensei.thinking": "Thinking...",
   "sensei.placeholder": "Chat with Tama...",
   "sensei.send": "Send",
+  // --- F2: Feedback quality, language & furigana ---
+  "feedback.aiDisclaimer": "AI feedback may contain mistakes. Double-check grammar notes when in doubt.",
+  "feedback.possibleAsrError": "Possible mic/recognition error",
+  "feedback.languageLabel": "Feedback language",
+  "feedback.languageAuto": "Auto (App language)",
+  "feedback.languageEn": "English",
+  "feedback.languageEs": "Español",
+  "feedback.languageVi": "Tiếng Việt",
+  "feedback.summaryTitle": "Summary",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1445,6 +1454,15 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "sensei.thinking": "Pensando...",
   "sensei.placeholder": "Chatea con Tama...",
   "sensei.send": "Enviar",
+  // --- F2: Feedback quality, language & furigana ---
+  "feedback.aiDisclaimer": "El feedback de la IA puede contener errores. Verifica las notas gramaticales si tienes dudas.",
+  "feedback.possibleAsrError": "Posible error de micrófono/reconocimiento",
+  "feedback.languageLabel": "Idioma del feedback",
+  "feedback.languageAuto": "Automático (idioma de la app)",
+  "feedback.languageEn": "English",
+  "feedback.languageEs": "Español",
+  "feedback.languageVi": "Tiếng Việt",
+  "feedback.summaryTitle": "Resumen",
 };
 
 const MESSAGES = {
