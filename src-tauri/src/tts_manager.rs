@@ -1520,6 +1520,12 @@ async fn download_voicevox_inner(
         match crate::downloads::extract_7z_file_safe(&archive_clone, &dest_dir_clone) {
             Ok(()) => Ok(()),
             Err(rust_err) => {
+                if crate::downloads::is_security_extraction_error(&rust_err) {
+                    log::error!(
+                        "Refusing system 7z fallback after security rejection: {rust_err}"
+                    );
+                    return Err(rust_err);
+                }
                 log::warn!(
                     "sevenz-rust2 extraction failed ({rust_err}); attempting system 7z fallback"
                 );
