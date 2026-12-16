@@ -27,6 +27,9 @@ const MAX_SILENCE_MS: u64 = 800;
 /// even if ambient noise keeps the VAD in the "unknown" zone (0.35–0.6).
 const MAX_NO_SPEECH_MS: u64 = 2000;
 const MAX_SPEECH_S: u64 = 30;
+const MAX_SPEECH_SAMPLES: usize = MAX_SPEECH_S as usize * TARGET_SAMPLE_RATE as usize;
+/// Fraction of samples at or above `MIC_CLIPPING_PEAK_THRESHOLD` to flag a turn as clipping (0.2%).
+const CLIPPING_RATIO_THRESHOLD: f32 = 0.002;
 
 /// Consecutive speech frames required before committing to speech onset
 const ONSET_FRAMES: u32 = 3; // 3 × 30ms = 90ms of continuous speech
@@ -66,8 +69,18 @@ struct AmplitudePayload {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TranscriptionPayload {
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence: Option<crate::whisper::AsrConfidence>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioQualityPayload {
+    clipping_ratio: f32,
+    is_clipping: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -161,6 +174,7 @@ impl VoiceSessionState {
 
 struct SessionHandle {
     shutdown: Arc<AtomicBool>,
+    worker_exited: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -184,23 +198,46 @@ pub(crate) struct FrameResampler {
 }
 
 impl FrameResampler {
-    pub(crate) fn new(in_hz: usize, out_hz: usize, frame_dur: Duration) -> Self {
+    pub(crate) fn try_new(in_hz: usize, out_hz: usize, frame_dur: Duration) -> Result<Self, String> {
         let frame_samples = ((out_hz as f64 * frame_dur.as_secs_f64()).round()) as usize;
-        assert!(frame_samples > 0);
+        if in_hz == 0 || out_hz == 0 || frame_samples == 0 {
+            return Err(format!(
+                "Invalid audio resampler parameters: in_hz={in_hz}, out_hz={out_hz}, frame_samples={frame_samples}"
+            ));
+        }
 
         let chunk_in = RESAMPLER_CHUNK;
-        let resampler = (in_hz != out_hz).then(|| {
-            FftFixedIn::<f32>::new(in_hz, out_hz, chunk_in, 1, 1)
-                .expect("Failed to create resampler")
-        });
+        let resampler = if in_hz != out_hz {
+            Some(
+                FftFixedIn::<f32>::new(in_hz, out_hz, chunk_in, 1, 1).map_err(|e| {
+                    format!("Failed to create audio resampler ({in_hz}Hz -> {out_hz}Hz): {e}")
+                })?,
+            )
+        } else {
+            None
+        };
 
-        Self {
+        Ok(Self {
             resampler,
             chunk_in,
             in_buf: Vec::with_capacity(chunk_in),
             frame_samples,
             pending: Vec::with_capacity(frame_samples),
-        }
+        })
+    }
+
+    pub(crate) fn new(in_hz: usize, out_hz: usize, frame_dur: Duration) -> Self {
+        Self::try_new(in_hz, out_hz, frame_dur).unwrap_or_else(|err| {
+            log::error!("{err}; falling back to passthrough frame chunker");
+            let frame_samples = (((out_hz as f64) * frame_dur.as_secs_f64()).round() as usize).max(1);
+            Self {
+                resampler: None,
+                chunk_in: RESAMPLER_CHUNK,
+                in_buf: Vec::new(),
+                frame_samples,
+                pending: Vec::with_capacity(frame_samples),
+            }
+        })
     }
 
     pub(crate) fn push(&mut self, mut src: &[f32], mut emit: impl FnMut(&[f32])) {
@@ -321,6 +358,7 @@ fn build_typed_input_stream<T>(
     config: &cpal::StreamConfig,
     channels: usize,
     tx: mpsc::Sender<Vec<f32>>,
+    error_app: Option<AppHandle>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample,
@@ -331,7 +369,13 @@ where
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             let _ = tx.send(downmix_samples(data, channels));
         },
-        |err| log::error!("Audio stream error: {}", err),
+        move |err| {
+            let message = format!("Audio stream error: {err}");
+            log::error!("{}", message);
+            if let Some(ref app) = error_app {
+                let _ = app.emit("voice-error", ErrorPayload { message });
+            }
+        },
         None,
     )
 }
@@ -398,6 +442,18 @@ pub fn dedupe_and_sort_input_devices(
     });
 
     devices
+}
+
+/// Compute the fraction of samples at or above `MIC_CLIPPING_PEAK_THRESHOLD`.
+pub fn compute_clipping_ratio(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let clipped = samples
+        .iter()
+        .filter(|&&sample| sample.abs() >= MIC_CLIPPING_PEAK_THRESHOLD)
+        .count();
+    clipped as f32 / samples.len() as f32
 }
 
 /// Compute `(rms, peak, db, clipping)` for a mono f32 PCM slice.
@@ -512,6 +568,14 @@ pub(crate) fn open_input_stream(
     device: &cpal::Device,
     tx: mpsc::Sender<Vec<f32>>,
 ) -> Result<(cpal::Stream, u32, usize, SampleFormat), String> {
+    open_input_stream_with_errors(device, tx, None)
+}
+
+fn open_input_stream_with_errors(
+    device: &cpal::Device,
+    tx: mpsc::Sender<Vec<f32>>,
+    error_app: Option<AppHandle>,
+) -> Result<(cpal::Stream, u32, usize, SampleFormat), String> {
     let supported_config = get_preferred_config(device)?;
     let sample_rate = supported_config.sample_rate().0;
     let channels = supported_config.channels() as usize;
@@ -519,16 +583,16 @@ pub(crate) fn open_input_stream(
     let config: cpal::StreamConfig = supported_config.into();
 
     let stream = match sample_format {
-        SampleFormat::I8 => build_typed_input_stream::<i8>(device, &config, channels, tx),
-        SampleFormat::I16 => build_typed_input_stream::<i16>(device, &config, channels, tx),
-        SampleFormat::I32 => build_typed_input_stream::<i32>(device, &config, channels, tx),
-        SampleFormat::I64 => build_typed_input_stream::<i64>(device, &config, channels, tx),
-        SampleFormat::U8 => build_typed_input_stream::<u8>(device, &config, channels, tx),
-        SampleFormat::U16 => build_typed_input_stream::<u16>(device, &config, channels, tx),
-        SampleFormat::U32 => build_typed_input_stream::<u32>(device, &config, channels, tx),
-        SampleFormat::U64 => build_typed_input_stream::<u64>(device, &config, channels, tx),
-        SampleFormat::F32 => build_typed_input_stream::<f32>(device, &config, channels, tx),
-        SampleFormat::F64 => build_typed_input_stream::<f64>(device, &config, channels, tx),
+        SampleFormat::I8 => build_typed_input_stream::<i8>(device, &config, channels, tx, error_app),
+        SampleFormat::I16 => build_typed_input_stream::<i16>(device, &config, channels, tx, error_app),
+        SampleFormat::I32 => build_typed_input_stream::<i32>(device, &config, channels, tx, error_app),
+        SampleFormat::I64 => build_typed_input_stream::<i64>(device, &config, channels, tx, error_app),
+        SampleFormat::U8 => build_typed_input_stream::<u8>(device, &config, channels, tx, error_app),
+        SampleFormat::U16 => build_typed_input_stream::<u16>(device, &config, channels, tx, error_app),
+        SampleFormat::U32 => build_typed_input_stream::<u32>(device, &config, channels, tx, error_app),
+        SampleFormat::U64 => build_typed_input_stream::<u64>(device, &config, channels, tx, error_app),
+        SampleFormat::F32 => build_typed_input_stream::<f32>(device, &config, channels, tx, error_app),
+        SampleFormat::F64 => build_typed_input_stream::<f64>(device, &config, channels, tx, error_app),
         _ => {
             return Err(format!(
                 "Unsupported microphone sample format: {sample_format}"
@@ -721,6 +785,35 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn frame_resampler_try_new_returns_err_on_invalid_params_instead_of_panicking() {
+        use super::{FrameResampler, Duration};
+
+        assert!(FrameResampler::try_new(0, 16000, Duration::from_millis(32)).is_err());
+        assert!(FrameResampler::try_new(48000, 0, Duration::from_millis(32)).is_err());
+        assert!(FrameResampler::try_new(48000, 16000, Duration::from_millis(0)).is_err());
+
+        assert!(FrameResampler::try_new(16000, 16000, Duration::from_millis(32)).is_ok());
+        assert!(FrameResampler::try_new(48000, 16000, Duration::from_millis(32)).is_ok());
+    }
+
+    #[test]
+    fn compute_clipping_ratio_detects_clipped_samples() {
+        use super::{compute_clipping_ratio, CLIPPING_RATIO_THRESHOLD};
+
+        assert_eq!(compute_clipping_ratio(&[]), 0.0);
+        assert_eq!(compute_clipping_ratio(&[0.1, -0.2, 0.5, -0.97]), 0.0);
+
+        // 3 clipped samples out of 1000 = 0.3% >= 0.2%
+        let mut samples = vec![0.2_f32; 1000];
+        samples[0] = 0.99;
+        samples[1] = -0.98;
+        samples[2] = 1.0;
+        let ratio = compute_clipping_ratio(&samples);
+        assert!((ratio - 0.003).abs() < 1e-6);
+        assert!(ratio >= CLIPPING_RATIO_THRESHOLD);
+    }
 }
 
 // ── Worker: owns the cpal stream + runs VAD pipeline ────────────────────────
@@ -729,6 +822,7 @@ mod tests {
 fn run_worker(
     app: AppHandle,
     shutdown: Arc<AtomicBool>,
+    worker_exited: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     push_to_talk_active: Arc<AtomicBool>,
     recording_mode: RecordingMode,
@@ -742,19 +836,22 @@ fn run_worker(
     let (device, fell_back) = match resolve_input_device(&host, selected_device.as_deref()) {
         Ok(res) => res,
         Err(e) => {
+            worker_exited.store(true, Ordering::SeqCst);
             let _ = ready_tx.send(Err(e));
             return;
         }
     };
 
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let (stream, sample_rate, channels, sample_format) = match open_input_stream(&device, tx) {
-        Ok(res) => res,
-        Err(e) => {
-            let _ = ready_tx.send(Err(e));
-            return;
-        }
-    };
+    let (stream, sample_rate, channels, sample_format) =
+        match open_input_stream_with_errors(&device, tx, Some(app.clone())) {
+            Ok(res) => res,
+            Err(e) => {
+                worker_exited.store(true, Ordering::SeqCst);
+                let _ = ready_tx.send(Err(e));
+                return;
+            }
+        };
 
     let dev_info = format!(
         "Audio device: {:?} (fallback={}), rate: {}, channels: {}, format: {:?}",
@@ -767,6 +864,21 @@ fn run_worker(
     log::info!("{}", dev_info);
     diag_log(&app, &dev_info);
 
+    // -- Initialize resampler before signaling ready so invalid sample rates return Err cleanly --
+    let mut resampler = match FrameResampler::try_new(
+        sample_rate as usize,
+        TARGET_SAMPLE_RATE as usize,
+        Duration::from_millis(VAD_FRAME_MS as u64),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            diag_log(&app, &format!("Resampler init failed: {e}"));
+            worker_exited.store(true, Ordering::SeqCst);
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    };
+
     // -- Initialize VAD --
     diag_log(&app, &format!("Loading VAD model from: {}", vad_model_path));
     let mut vad = match vad_rs::Vad::new(&vad_model_path, TARGET_SAMPLE_RATE as usize) {
@@ -776,6 +888,7 @@ fn run_worker(
         }
         Err(e) => {
             diag_log(&app, &format!("VAD init failed: {e}"));
+            worker_exited.store(true, Ordering::SeqCst);
             let _ = ready_tx.send(Err(format!("VAD init failed: {e}")));
             return;
         }
@@ -786,18 +899,13 @@ fn run_worker(
     diag_log(&app, "Worker ready, entering processing loop");
 
     // -- Processing loop --
-    let mut resampler = FrameResampler::new(
-        sample_rate as usize,
-        TARGET_SAMPLE_RATE as usize,
-        Duration::from_millis(VAD_FRAME_MS as u64),
-    );
-
     let mut speech_buf: Vec<f32> = Vec::new();
     let mut is_speech = false;
     let mut speech_start: Option<Instant> = None;
     let mut last_speech_time: Option<Instant> = None;
     let mut last_amplitude_emit = Instant::now();
     let session_start = Instant::now();
+    let mut stream_disconnected = false;
     let mut last_diag_log = Instant::now();
 
     // Onset confirmation: count consecutive speech frames before committing
@@ -814,7 +922,10 @@ fn run_worker(
         let raw = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(s) => s,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                stream_disconnected = true;
+                break;
+            }
         };
 
         // While paused (AI is speaking via TTS), discard all audio and reset VAD
@@ -882,8 +993,18 @@ fn run_worker(
                     let _ = app.emit("voice-speech-start", EmptyPayload {});
                 }
 
+                let mut hit_max_ptt_limit = false;
                 resampler.push(&raw, |frame: &[f32]| {
-                    speech_buf.extend_from_slice(frame);
+                    if hit_max_ptt_limit {
+                        return;
+                    }
+                    let remaining = MAX_SPEECH_SAMPLES.saturating_sub(speech_buf.len());
+                    if remaining == 0 {
+                        hit_max_ptt_limit = true;
+                        return;
+                    }
+                    let slice = &frame[..frame.len().min(remaining)];
+                    speech_buf.extend_from_slice(slice);
                     total_frame_count += 1;
 
                     let frame_rms = (frame.iter().map(|sample| sample * sample).sum::<f32>()
@@ -898,7 +1019,34 @@ fn run_worker(
                             Err(err) => diag_log(&app, &format!("VAD compute error: {err:?}")),
                         }
                     }
+
+                    if speech_buf.len() >= MAX_SPEECH_SAMPLES
+                        || speech_start
+                            .map(|t| t.elapsed().as_millis() as u64 >= MAX_SPEECH_S * 1000)
+                            .unwrap_or(false)
+                    {
+                        hit_max_ptt_limit = true;
+                    }
                 });
+
+                if hit_max_ptt_limit {
+                    diag_log(&app, "Push-to-talk reached MAX_SPEECH_S cap; finalizing segment");
+                    push_to_talk_active.store(false, Ordering::SeqCst);
+                    finalize_speech(
+                        &app,
+                        &mut is_speech,
+                        &mut speech_buf,
+                        &mut speech_start,
+                        &mut vad,
+                        &mut pre_speech_ring,
+                        speech_frame_count,
+                        total_frame_count,
+                        recording_mode,
+                        &segment_sink,
+                    );
+                    speech_frame_count = 0;
+                    total_frame_count = 0;
+                }
             } else if is_speech {
                 resampler.flush(|frame: &[f32]| {
                     speech_buf.extend_from_slice(frame);
@@ -1061,6 +1209,39 @@ fn run_worker(
     // Stream is dropped here, ending capture
     drop(stream);
     drop(segment_sink);
+    worker_exited.store(true, Ordering::SeqCst);
+
+    // If the audio stream disconnected unexpectedly (e.g. mic unplugged or BT profile switch),
+    // clean up the active session handle without self-joining and notify the frontend so the
+    // user can immediately re-enable the mic without hitting "Voice session already running".
+    if stream_disconnected && !shutdown.load(Ordering::Relaxed) {
+        log::error!("Audio input stream disconnected unexpectedly; cleaning up voice session");
+        diag_log(&app, "Audio input stream disconnected unexpectedly");
+        let voice_state = app.state::<VoiceSessionState>();
+        voice_state.paused.store(false, Ordering::SeqCst);
+        voice_state
+            .push_to_talk_active
+            .store(false, Ordering::SeqCst);
+        if let Ok(mut lock) = voice_state.handle.lock() {
+            if let Some(ref handle) = *lock {
+                if Arc::ptr_eq(&handle.shutdown, &shutdown) {
+                    if let Some(mut own_handle) = lock.take() {
+                        own_handle.shutdown.store(true, Ordering::SeqCst);
+                        // Detach our own JoinHandle before Drop so we never join() ourselves.
+                        let _ = own_handle.worker.take();
+                    }
+                }
+            }
+        }
+        let _ = app.emit(
+            "voice-error",
+            ErrorPayload {
+                message: "Microphone stream disconnected. Check your audio device and try again."
+                    .to_string(),
+            },
+        );
+    }
+
     log::info!("Voice session worker stopped");
 }
 
@@ -1108,6 +1289,14 @@ fn finalize_speech(
     if speech_dur >= MIN_SPEECH_MS && !speech_buf.is_empty() && has_enough_speech {
         let _ = app.emit("voice-speech-end", EmptyPayload {});
         let audio = std::mem::take(speech_buf);
+        let clipping_ratio = compute_clipping_ratio(&audio);
+        let _ = app.emit(
+            "voice-audio-quality",
+            AudioQualityPayload {
+                clipping_ratio,
+                is_clipping: clipping_ratio >= CLIPPING_RATIO_THRESHOLD,
+            },
+        );
         match segment_sink {
             SegmentSink::LocalWhisper(tx) => {
                 let tx_msg = format!(
@@ -1241,18 +1430,25 @@ pub async fn start_voice_session(
     recording_mode: Option<RecordingMode>,
     language: Option<String>,
     initial_prompt: Option<String>,
+    allow_prompt_match: Option<bool>,
     whisper_state: State<'_, WhisperModelState>,
 ) -> Result<(), String> {
     {
-        let lock = voice_state.handle.lock().map_err(|e| e.to_string())?;
-        if lock.is_some() {
-            return Err("Voice session already running".into());
+        let mut lock = voice_state.handle.lock().map_err(|e| e.to_string())?;
+        if let Some(ref handle) = *lock {
+            if handle.worker_exited.load(Ordering::SeqCst) {
+                // Reap any already-exited worker so the user can restart cleanly.
+                let _ = lock.take();
+            } else {
+                return Err("Voice session already running".into());
+            }
         }
     }
 
     let transcribe_locally = transcribe_locally.unwrap_or_else(|| require_whisper_loaded.unwrap_or(true));
     let require_whisper_loaded = require_whisper_loaded.unwrap_or(transcribe_locally);
     let recording_mode = recording_mode.unwrap_or_default();
+    let allow_prompt_match = allow_prompt_match.unwrap_or(false);
     if require_whisper_loaded && !whisper_state.is_loaded() {
         return Err("Whisper model not loaded. Load it first from Settings.".into());
     }
@@ -1265,6 +1461,7 @@ pub async fn start_voice_session(
         .to_string();
 
     let shutdown = Arc::new(AtomicBool::new(false));
+    let worker_exited = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
     // Reset paused / prompt state on session start
@@ -1304,26 +1501,32 @@ pub async fn start_voice_session(
                 } else {
                     None
                 };
-                match crate::whisper::transcribe_pcm(
+                match crate::whisper::transcribe_pcm_with_confidence(
                     &whisper_state,
                     audio,
                     Some(task_lang.clone()),
                     prompt,
+                    allow_prompt_match,
                 )
                 .await
                 {
-                    Ok(text) => {
+                    Ok(res) => {
                         if let Some(samples) = debug_audio {
                             crate::voice_debug::record_voice_turn_if_enabled(
                                 &task_app,
                                 &samples,
                                 debug_model_id,
-                                text.clone(),
+                                res.text.clone(),
                             );
                         }
                         if !task_shutdown.load(Ordering::Relaxed) {
-                            let _ = task_app
-                                .emit("voice-transcription", TranscriptionPayload { text });
+                            let _ = task_app.emit(
+                                "voice-transcription",
+                                TranscriptionPayload {
+                                    text: res.text,
+                                    confidence: res.confidence,
+                                },
+                            );
                         }
                     }
                     Err(message) => {
@@ -1347,6 +1550,7 @@ pub async fn start_voice_session(
     let selected_device = sync_selected_device_from_disk(&app, &voice_state);
 
     let worker_shutdown = shutdown.clone();
+    let worker_exited_flag = worker_exited.clone();
     let worker_paused = voice_state.paused.clone();
     let worker_push_to_talk_active = voice_state.push_to_talk_active.clone();
     let worker_app = app.clone();
@@ -1354,6 +1558,7 @@ pub async fn start_voice_session(
         run_worker(
             worker_app,
             worker_shutdown,
+            worker_exited_flag,
             worker_paused,
             worker_push_to_talk_active,
             recording_mode,
@@ -1378,6 +1583,7 @@ pub async fn start_voice_session(
     let mut lock = voice_state.handle.lock().map_err(|e| e.to_string())?;
     *lock = Some(SessionHandle {
         shutdown,
+        worker_exited,
         worker: Some(worker),
     });
 
@@ -1633,6 +1839,7 @@ pub async fn start_mic_monitor(
     let mut lock = voice_state.monitor.lock().map_err(|e| e.to_string())?;
     *lock = Some(SessionHandle {
         shutdown,
+        worker_exited: Arc::new(AtomicBool::new(false)),
         worker: Some(worker),
     });
     log::info!("Mic monitor started on '{}'", active_device_name);
