@@ -125,6 +125,33 @@ function asStringArray(value: unknown): string[] {
     .filter((item) => item.length > 0);
 }
 
+function parseTopicsCovered(value: unknown): string[] {
+  const rawItems =
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value.map((item) => asString(item))
+        : [];
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of rawItems) {
+    if (!item) continue;
+    const parts = item.split(/[,、，]+/);
+    for (const part of parts) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(cleaned);
+    }
+  }
+
+  return result;
+}
+
 function sanitizeVocabularyExample(value: unknown): string {
   const example = asString(value);
   if (!example) return "";
@@ -162,7 +189,15 @@ export function parseFeedbackResponse(raw: string): SessionFeedback {
           const correction = asString(record.correction);
           const explanation = asString(record.explanation);
           if (!issue && !correction && !explanation) return null;
-          return { issue, correction, explanation };
+          const point: SessionFeedback["grammar_points"][number] = {
+            issue,
+            correction,
+            explanation,
+          };
+          if (typeof record.possible_asr_error === "boolean") {
+            point.possible_asr_error = record.possible_asr_error;
+          }
+          return point;
         })
         .filter((item): item is SessionFeedback["grammar_points"][number] => item !== null)
     : [];
@@ -198,7 +233,7 @@ export function parseFeedbackResponse(raw: string): SessionFeedback {
     vocabulary,
     fluency_notes: asStringArray(parsed.fluency_notes),
     summary: {
-      topics_covered: asStringArray(summary.topics_covered),
+      topics_covered: parseTopicsCovered(summary.topics_covered),
       performance_rating,
       next_session_hint: asString(summary.next_session_hint),
     },

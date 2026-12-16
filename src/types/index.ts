@@ -118,6 +118,7 @@ export interface GrammarPoint {
   issue: string;
   correction: string;
   explanation: string;
+  possible_asr_error?: boolean;
 }
 
 export interface SessionFeedback {
@@ -285,6 +286,7 @@ export interface AccountPreferences {
   whisperCpuThreads?: number | null;
   voiceInputMode?: "automatic" | "push-to-talk";
   audioInputDevice?: string | null;
+  feedbackLanguage?: FeedbackLanguage;
 }
 
 export interface AccountBundleV1 {
@@ -441,3 +443,6 @@ export interface SenseiRequestContext {
   locale: AppLocale;
   view: SenseiViewContext;
 }
+
+// --- F2: Feedback language ---
+export type FeedbackLanguage = "auto" | "en" | "es" | "vi";
