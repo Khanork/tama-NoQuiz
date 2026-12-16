@@ -11,6 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
+
 const VOICEVOX_PORT: u16 = 50021;
 const VOICEVOX_VERSION: &str = "0.25.1";
 const VOICEVOX_CPU_THREADS_FILE: &str = "cpu_num_threads.txt";
@@ -733,6 +736,29 @@ fn spawn_voicevox_process(
     }
 
     configure_background_command(&mut cmd);
+    #[cfg(target_os = "linux")]
+    {
+        // Ensure VOICEVOX receives SIGTERM if the parent Tama process dies abruptly (e.g. kill -9).
+        // Uses Linux ABI constants directly so no extra crate dependency is required.
+        const PR_SET_PDEATHSIG: std::ffi::c_int = 1;
+        const SIGTERM: std::ffi::c_ulong = 15;
+        extern "C" {
+            fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+        }
+        // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe in pre_exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                prctl(
+                    PR_SET_PDEATHSIG,
+                    SIGTERM,
+                    0 as std::ffi::c_ulong,
+                    0 as std::ffi::c_ulong,
+                    0 as std::ffi::c_ulong,
+                );
+                Ok(())
+            });
+        }
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch VOICEVOX: {e}"))?;

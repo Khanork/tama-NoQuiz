@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { VoiceTranscriptReviewMode } from "@/types";
 
 export type VoiceInputMode = "automatic" | "push-to-talk";
+export type { VoiceTranscriptReviewMode };
 
 export interface AudioInputDeviceInfo {
   name: string;
@@ -19,6 +21,7 @@ export interface MicLevelPayload {
 
 const VOICE_INPUT_MODE_KEY = "tama_voice_input_mode";
 const AUDIO_INPUT_DEVICE_KEY = "tama_audio_input_device";
+const VOICE_TRANSCRIPT_REVIEW_KEY = "tama_voice_transcript_review";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -33,6 +36,27 @@ export function getVoiceInputMode(): VoiceInputMode {
 export function setVoiceInputMode(mode: VoiceInputMode): void {
   localStorage.setItem(VOICE_INPUT_MODE_KEY, mode);
   window.dispatchEvent(new Event("tama-config-changed"));
+}
+
+export function getVoiceTranscriptReviewMode(): VoiceTranscriptReviewMode {
+  const raw = localStorage.getItem(VOICE_TRANSCRIPT_REVIEW_KEY);
+  if (raw === "off" || raw === "always" || raw === "low-confidence") {
+    return raw;
+  }
+  return "low-confidence";
+}
+
+export function setVoiceTranscriptReviewMode(mode: VoiceTranscriptReviewMode): void {
+  localStorage.setItem(VOICE_TRANSCRIPT_REVIEW_KEY, mode);
+  window.dispatchEvent(new Event("tama-config-changed"));
+}
+
+export function cycleVoiceTranscriptReviewMode(
+  current: VoiceTranscriptReviewMode
+): VoiceTranscriptReviewMode {
+  if (current === "low-confidence") return "always";
+  if (current === "always") return "off";
+  return "low-confidence";
 }
 
 export function getStoredAudioInputDevice(): string | null {
