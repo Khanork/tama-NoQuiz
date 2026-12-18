@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { JapaneseText } from "@/components/japanese/JapaneseText";
+import { SentencePitchStrip } from "@/components/japanese/PitchAccentDiagram";
 import { PushToTalkControl } from "@/components/conversation/PushToTalkControl";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { useShowFurigana } from "@/hooks/useShowFurigana";
@@ -27,6 +28,10 @@ import {
 import { initializeTTS, speak, stopCurrentAudio } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import { getVoiceInputMode, type VoiceInputMode } from "@/services/voice-input";
+import {
+  lookupSentencePitchAccents,
+  type SentencePitchToken,
+} from "@/services/japanese";
 import { getUserProfile, saveSession, updateUserProfile } from "@/services/storage";
 import type {
   Scenario,
@@ -66,6 +71,8 @@ export function ShadowModeScreen({
   const [ttsChecked, setTtsChecked] = useState(false);
   const [ttsReady, setTtsReady] = useState(false);
   const [showTranslations, setShowTranslations] = useState(false);
+  const [showPitchAccent, setShowPitchAccent] = useState(true);
+  const [sentencePitchTokens, setSentencePitchTokens] = useState<SentencePitchToken[]>([]);
   const [translations, setTranslations] = useState<Record<string, string>>({});
   const [translationErrors, setTranslationErrors] = useState<Record<string, string>>({});
   const [retryingTranslationKey, setRetryingTranslationKey] = useState<string | null>(null);
@@ -93,6 +100,31 @@ export function ShadowModeScreen({
 
   const currentPair = pairs[currentPairIndex] ?? null;
   const lastAttempt = attempts.at(-1) ?? null;
+
+  useEffect(() => {
+    const targetText = currentPair?.user.text?.trim() ?? "";
+    if (!showPitchAccent || !targetText) {
+      setSentencePitchTokens([]);
+      return;
+    }
+
+    let cancelled = false;
+    void lookupSentencePitchAccents(targetText)
+      .then((tokens) => {
+        if (!cancelled) {
+          setSentencePitchTokens(tokens);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSentencePitchTokens([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showPitchAccent, currentPair?.user.text]);
   const summary = useMemo(() => summarizeShadowAttempts(attempts), [attempts]);
   const passCount = useMemo(
     () => attempts.filter((attempt) => attempt.result === "close").length,
@@ -1002,6 +1034,16 @@ export function ShadowModeScreen({
             >
               ふりがな
             </Button>
+            <Button
+              type="button"
+              variant={showPitchAccent ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setShowPitchAccent((prev) => !prev)}
+              title={showPitchAccent ? t("pitch.hide") : t("pitch.show")}
+              className="h-8 rounded-full px-3 text-xs"
+            >
+              高低 {t("pitch.toggleLabel")}
+            </Button>
             <label className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium">
               <input
                 type="checkbox"
@@ -1091,6 +1133,9 @@ export function ShadowModeScreen({
                   {currentPair.user.reading}
                 </p>
               </div>
+            )}
+            {showPitchAccent && sentencePitchTokens.length > 0 && (
+              <SentencePitchStrip tokens={sentencePitchTokens} />
             )}
             {showTranslations && userTranslation && (
               <div className="rounded-md bg-muted/25 px-3 py-2 text-sm leading-relaxed text-muted-foreground">

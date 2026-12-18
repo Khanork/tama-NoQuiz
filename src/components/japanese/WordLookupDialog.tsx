@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { PitchAccentDiagram } from "@/components/japanese/PitchAccentDiagram";
 import { useI18n } from "@/i18n";
 import { isImeComposing } from "@/lib/ime";
 import {
@@ -289,6 +290,20 @@ export function WordLookupDialog({
                             {altKanji.join(" · ")}
                           </p>
                         )}
+                        {entry.pitch_accents && entry.pitch_accents.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            {entry.pitch_accents.slice(0, 2).flatMap((pitchInfo) =>
+                              pitchInfo.accents.slice(0, 2).map((downstep) => (
+                                <PitchAccentDiagram
+                                  key={`${entry.id}-${pitchInfo.reading}-${downstep}`}
+                                  reading={pitchInfo.reading}
+                                  downstep={downstep}
+                                  compact
+                                />
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
                       <Button
                         type="button"
@@ -410,7 +425,7 @@ export function WordLookupDialog({
         </ScrollArea>
 
         <p className="text-[10px] text-muted-foreground border-t pt-2">
-          JMdict (EDRDG) · CC BY-SA 4.0
+          JMdict (EDRDG) · Kanjium · CC BY-SA 4.0
         </p>
       </DialogContent>
     </Dialog>

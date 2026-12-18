@@ -770,6 +770,14 @@ const EN_MESSAGES = {
   // --- 3B.1: Kanjium Pitch Accent ---
   "settings.kanjiumCreditTitle": "Kanjium Pitch Accent Database",
   "settings.kanjiumCreditDescription": "The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros Ozvatic through his free database (CC BY-SA 4.0).",
+  "pitch.toggleLabel": "Pitch",
+  "pitch.show": "Show pitch accent diagrams",
+  "pitch.hide": "Hide pitch accent diagrams",
+  "pitch.heiban": "Heiban (flat: starts low, stays high)",
+  "pitch.atamadaka": "Atamadaka (head-high: starts high, drops after 1st mora)",
+  "pitch.nakadaka": "Nakadaka (mid-high: rises then drops mid-word)",
+  "pitch.odaka": "Odaka (tail-high: drops on following particle)",
+  "pitch.sentenceStripLabel": "Pitch accent (Kanjium)",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1531,6 +1539,14 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   // --- 3B.1: Kanjium Pitch Accent ---
   "settings.kanjiumCreditTitle": "Base de datos de acento tonal Kanjium",
   "settings.kanjiumCreditDescription": "La notación de acento tonal, datos de partículas verbales, fonética, homónimos y otras adiciones o modificaciones a EDICT, KANJIDIC o KRADFILE fueron proporcionados por Uros Ozvatic a través de su base de datos gratuita (CC BY-SA 4.0).",
+  "pitch.toggleLabel": "Tono",
+  "pitch.show": "Mostrar diagramas de acento tonal",
+  "pitch.hide": "Ocultar diagramas de acento tonal",
+  "pitch.heiban": "Heiban (plano: empieza bajo y se mantiene alto)",
+  "pitch.atamadaka": "Atamadaka (alto al inicio: cae tras la 1.ª mora)",
+  "pitch.nakadaka": "Nakadaka (alto en medio: sube y cae en medio)",
+  "pitch.odaka": "Odaka (alto al final: cae en la partícula siguiente)",
+  "pitch.sentenceStripLabel": "Acento tonal (Kanjium)",
 };
 
 const MESSAGES = {

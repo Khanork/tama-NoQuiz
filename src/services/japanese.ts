@@ -35,6 +35,20 @@ export interface DictionarySense {
   examples: DictionaryExample[];
 }
 
+export interface PitchAccentInfo {
+  reading: string;
+  accents: number[];
+}
+
+export interface SentencePitchToken {
+  surface: string;
+  base_form: string;
+  reading: string | null;
+  pos: string;
+  is_japanese: boolean;
+  accents: number[];
+}
+
 export interface DictionaryEntry {
   id: string;
   kanji: string[];
@@ -42,6 +56,7 @@ export interface DictionaryEntry {
   common: boolean;
   senses: DictionarySense[];
   source: string;
+  pitch_accents?: PitchAccentInfo[];
 }
 
 export interface DictionaryMetadata {
@@ -60,6 +75,8 @@ const BARE_KANA_REGEX = /^[\u3040-\u309f\u30a0-\u30ffー]+$/;
 
 const ANALYSIS_CACHE_MAX = 500;
 const analysisCache = new Map<string, JapaneseAnalysis>();
+const SENTENCE_PITCH_CACHE_MAX = 200;
+const sentencePitchCache = new Map<string, SentencePitchToken[]>();
 
 export function hasJapaneseScript(text: string): boolean {
   return JAPANESE_SCRIPT_REGEX.test(text);
@@ -90,6 +107,7 @@ export function getCachedJapaneseAnalysis(text: string): JapaneseAnalysis | unde
 
 export function clearJapaneseAnalysisCache(): void {
   analysisCache.clear();
+  sentencePitchCache.clear();
 }
 
 export async function analyzeJapaneseText(text: string): Promise<JapaneseAnalysis> {
@@ -135,4 +153,32 @@ export async function lookupJapaneseDictionary(
 
 export async function getDictionaryMetadata(): Promise<DictionaryMetadata> {
   return invoke<DictionaryMetadata>("get_dictionary_metadata");
+}
+
+export async function lookupSentencePitchAccents(
+  text: string
+): Promise<SentencePitchToken[]> {
+  const trimmed = text.trim();
+  if (!trimmed || !isTauriRuntime()) {
+    return [];
+  }
+
+  const cached = sentencePitchCache.get(trimmed);
+  if (cached) {
+    sentencePitchCache.delete(trimmed);
+    sentencePitchCache.set(trimmed, cached);
+    return cached;
+  }
+
+  const result = await invoke<SentencePitchToken[]>("lookup_sentence_pitch_accents", {
+    text: trimmed,
+  });
+  if (sentencePitchCache.size >= SENTENCE_PITCH_CACHE_MAX) {
+    const oldestKey = sentencePitchCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sentencePitchCache.delete(oldestKey);
+    }
+  }
+  sentencePitchCache.set(trimmed, result);
+  return result;
 }
