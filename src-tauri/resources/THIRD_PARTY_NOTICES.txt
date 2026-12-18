@@ -12,7 +12,16 @@ This distribution includes or relies on the following third-party components and
    - License URL: https://creativecommons.org/licenses/by-sa/4.0/
    - Attribution: https://www.edrdg.org/edrdg/licence.html
 
-2. Lindera & mecab-ipadic-2.7.0-20070801 (embedded morphological dictionary)
+2. Kanjium Pitch Accent Database
+   - File: resources/kanjium-accents.tsv.gz
+   - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+   - License URL: https://creativecommons.org/licenses/by-sa/4.0/
+   - Source: https://github.com/mifunetoshiro/kanjium
+   - Attribution: The pitch accent notation, verb particle data, phonetics, homonyms
+     and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided
+     by Uros Ozvatic through his free database.
+
+3. Lindera & mecab-ipadic-2.7.0-20070801 (embedded morphological dictionary)
    - Lindera License: MIT
    - Dictionary Source: mecab-ipadic-2.7.0-20070801
      (http://jaist.dl.sourceforge.net/project/mecab/mecab-ipadic/2.7.0-20070801/mecab-ipadic-2.7.0-20070801.tar.gz)
@@ -38,22 +47,22 @@ This distribution includes or relies on the following third-party components and
      The term "warranty" used herein includes, but is not limited to, merchantability,
      fitness for a particular purpose, non-infringement, and absence of defects.
 
-3. Silero VAD
+4. Silero VAD
    - File: resources/silero_vad.onnx
    - License: MIT
    - Source: https://github.com/snakers4/silero-vad
 
-4. whisper.cpp / whisper-rs
+5. whisper.cpp / whisper-rs
    - whisper.cpp License: MIT (https://github.com/ggml-org/whisper.cpp)
    - whisper-rs License: Unlicense (https://github.com/tazz4843/whisper-rs)
 
-5. VOICEVOX (optional local TTS engine & voice characters)
+6. VOICEVOX (optional local TTS engine & voice characters)
    - Engine License: LGPL-3.0 / MIT (https://github.com/VOICEVOX/voicevox_engine)
    - Voice Character Attribution: When using or publishing audio synthesized by
      VOICEVOX, credit each character as "VOICEVOX:<character name>" per
      https://voicevox.hiroshiba.jp/term/
 
-6. Additional Rust & Frontend Open-Source Dependencies
+7. Additional Rust & Frontend Open-Source Dependencies
    - Key Rust crates: Tauri (MIT/Apache-2.0), sqlx (MIT/Apache-2.0), keyring (MIT/Apache-2.0),
      sevenz-rust2 (Apache-2.0), sha2 (MIT/Apache-2.0), flate2 (MIT/Apache-2.0),
      cpal (Apache-2.0), rubato (MIT), reqwest (MIT/Apache-2.0), ort (MIT/Apache-2.0).

@@ -200,6 +200,34 @@ export function ThirdPartyCreditsDialog({
 
           <section className="space-y-2 rounded-lg border p-4">
             <div>
+              <h2 className="font-semibold">{t("settings.kanjiumCreditTitle")}</h2>
+              <p className="mt-1 text-muted-foreground">
+                {t("settings.kanjiumCreditDescription")}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              <a
+                href="https://creativecommons.org/licenses/by-sa/4.0/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                CC BY-SA 4.0
+              </a>
+              <a
+                href="https://github.com/mifunetoshiro/kanjium"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:text-foreground"
+              >
+                Kanjium (GitHub)
+              </a>
+            </div>
+          </section>
+
+          <section className="space-y-2 rounded-lg border p-4">
+            <div>
               <h2 className="font-semibold">{t("settings.speechCreditTitle")}</h2>
               <p className="mt-1 text-muted-foreground">
                 {t("settings.speechCreditDescription")}

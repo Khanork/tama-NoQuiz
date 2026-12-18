@@ -509,6 +509,16 @@ Japanese morphological tokenization uses [Lindera](https://github.com/lindera/li
 > merchantability, fitness for a particular purpose, non-infringement, and
 > absence of defects.
 
+### Kanjium Pitch Accent Data
+
+Offline Japanese pitch accent data (`resources/kanjium-accents.tsv.gz`) is sourced
+from [Kanjium](https://github.com/mifunetoshiro/kanjium) and licensed under
+[Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/).
+
+> The pitch accent notation, verb particle data, phonetics, homonyms and other
+> additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by
+> Uros Ozvatic through his free database.
+
 ### Local Speech Recognition & Voice Activity Detection
 
 - [Silero VAD](https://github.com/snakers4/silero-vad) — MIT License

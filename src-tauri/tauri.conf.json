@@ -33,6 +33,7 @@
     "resources": [
       "resources/silero_vad.onnx",
       "resources/jmdict-eng-common.json.gz",
+      "resources/kanjium-accents.tsv.gz",
       "resources/LICENSE",
       "resources/THIRD_PARTY_NOTICES.txt"
     ],

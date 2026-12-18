@@ -767,6 +767,9 @@ const EN_MESSAGES = {
   "shadow.replayYourRecording": "Play your recording",
   "shadow.playingYourRecording": "Playing your recording",
   "shadow.recordingPlaybackUnavailable": "Your recording playback is unavailable in this mode.",
+  // --- 3B.1: Kanjium Pitch Accent ---
+  "settings.kanjiumCreditTitle": "Kanjium Pitch Accent Database",
+  "settings.kanjiumCreditDescription": "The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros Ozvatic through his free database (CC BY-SA 4.0).",
 } as const;
 
 export type TranslationKey = keyof typeof EN_MESSAGES;
@@ -1525,6 +1528,9 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "shadow.replayYourRecording": "Escuchar tu grabación",
   "shadow.playingYourRecording": "Reproduciendo tu grabación",
   "shadow.recordingPlaybackUnavailable": "La reproducción de tu grabación no está disponible en este modo.",
+  // --- 3B.1: Kanjium Pitch Accent ---
+  "settings.kanjiumCreditTitle": "Base de datos de acento tonal Kanjium",
+  "settings.kanjiumCreditDescription": "La notación de acento tonal, datos de partículas verbales, fonética, homónimos y otras adiciones o modificaciones a EDICT, KANJIDIC o KRADFILE fueron proporcionados por Uros Ozvatic a través de su base de datos gratuita (CC BY-SA 4.0).",
 };
 
 const MESSAGES = {
