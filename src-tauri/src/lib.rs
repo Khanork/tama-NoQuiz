@@ -423,6 +423,7 @@ pub fn run() {
             japanese::analyze_japanese_text,
             japanese::japanese_to_hiragana,
             japanese::lookup_japanese_dictionary,
+            japanese::lookup_sentence_pitch_accents,
             japanese::get_dictionary_metadata,
         ])
         .build(tauri::generate_context!())

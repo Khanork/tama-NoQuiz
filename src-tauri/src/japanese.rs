@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 const JMDICT_RESOURCE_REL_PATH: &str = "resources/jmdict-eng-common.json.gz";
+const KANJIUM_RESOURCE_REL_PATH: &str = "resources/kanjium-accents.tsv.gz";
 const DEFAULT_LOOKUP_LIMIT: usize = 10;
 const MAX_LOOKUP_LIMIT: usize = 50;
 
@@ -61,6 +62,22 @@ pub struct DictionarySense {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PitchAccentInfo {
+    pub reading: String,
+    pub accents: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SentencePitchToken {
+    pub surface: String,
+    pub base_form: String,
+    pub reading: Option<String>,
+    pub pos: String,
+    pub is_japanese: bool,
+    pub accents: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DictionaryEntry {
     pub id: String,
     pub kanji: Vec<String>,
@@ -68,6 +85,8 @@ pub struct DictionaryEntry {
     pub common: bool,
     pub senses: Vec<DictionarySense>,
     pub source: String,
+    #[serde(default)]
+    pub pitch_accents: Vec<PitchAccentInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -638,6 +657,7 @@ impl JmdictCommonBackend {
                     })
                     .collect(),
                 source: parsed.source.clone(),
+                pitch_accents: Vec::new(),
             });
         }
 
@@ -766,58 +786,308 @@ impl DictionaryBackend for JmdictCommonBackend {
     }
 }
 
+// ── Kanjium Pitch Accent Index ──────────────────────────────────────────────
+
+/// Parses Kanjium's accent field such as `"0"`, `"0,2"`, `"(副)0,(名)3"`,
+/// or `"(名)2,(代)2,0"` into deduplicated downstep mora numbers in order.
+pub fn parse_kanjium_accent_list(raw: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let mut s = part.trim();
+        while s.starts_with('(') {
+            if let Some(end) = s.find(')') {
+                s = s[end + 1..].trim();
+            } else {
+                break;
+            }
+        }
+        while s.starts_with('（') {
+            if let Some(end) = s.find('）') {
+                s = s[end + '）'.len_utf8()..].trim();
+            } else {
+                break;
+            }
+        }
+        if let Ok(num) = s.parse::<u8>() {
+            if !out.contains(&num) {
+                out.push(num);
+            }
+        }
+    }
+    out
+}
+
+pub struct KanjiumPitchIndex {
+    /// Exact `(surface, hiragana_reading)` -> downstep positions
+    by_surface_and_reading: HashMap<(String, String), Vec<u8>>,
+    /// Kana-only entries (`reading` column empty in Kanjium) keyed by hiragana reading
+    by_kana_only_reading: HashMap<String, Vec<u8>>,
+    entry_count: usize,
+}
+
+impl KanjiumPitchIndex {
+    pub fn load_from_gz_path(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| {
+            format!(
+                "Failed to open Kanjium pitch accent file '{}': {e}",
+                path.display()
+            )
+        })?;
+        let decoder = GzDecoder::new(BufReader::new(file));
+        let reader = BufReader::new(decoder);
+
+        let mut by_surface_and_reading: HashMap<(String, String), Vec<u8>> = HashMap::new();
+        let mut by_kana_only_reading: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut entry_count: usize = 0;
+
+        for line_res in reader.lines() {
+            let line = line_res.map_err(|e| format!("Failed to read Kanjium TSV line: {e}"))?;
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let Some(surface) = cols.next() else {
+                continue;
+            };
+            let Some(reading_col) = cols.next() else {
+                continue;
+            };
+            let Some(accents_col) = cols.next() else {
+                continue;
+            };
+
+            let accents = parse_kanjium_accent_list(accents_col);
+            if accents.is_empty() {
+                continue;
+            }
+
+            let surface = surface.trim();
+            let reading_raw = reading_col.trim();
+            if surface.is_empty() {
+                continue;
+            }
+
+            entry_count += 1;
+
+            let reading_hira = if reading_raw.is_empty() {
+                katakana_to_hiragana(surface)
+            } else {
+                katakana_to_hiragana(reading_raw)
+            };
+
+            let entry_vec = by_surface_and_reading
+                .entry((surface.to_string(), reading_hira.clone()))
+                .or_default();
+            for &acc in &accents {
+                if !entry_vec.contains(&acc) {
+                    entry_vec.push(acc);
+                }
+            }
+
+            if reading_raw.is_empty() {
+                let kana_vec = by_kana_only_reading.entry(reading_hira).or_default();
+                for &acc in &accents {
+                    if !kana_vec.contains(&acc) {
+                        kana_vec.push(acc);
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            by_surface_and_reading,
+            by_kana_only_reading,
+            entry_count,
+        })
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entry_count
+    }
+
+    pub fn lookup(&self, surface: &str, reading_hiragana: &str) -> Vec<u8> {
+        let surface = surface.trim();
+        let reading_hira = katakana_to_hiragana(reading_hiragana.trim());
+        if reading_hira.is_empty() {
+            return Vec::new();
+        }
+        if !surface.is_empty() {
+            if let Some(accents) = self
+                .by_surface_and_reading
+                .get(&(surface.to_string(), reading_hira.clone()))
+            {
+                return accents.clone();
+            }
+        }
+        if !contains_kanji(surface) {
+            if let Some(accents) = self.by_kana_only_reading.get(&reading_hira) {
+                return accents.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn enrich_entry(&self, entry: &mut DictionaryEntry) {
+        let mut results: Vec<PitchAccentInfo> = Vec::new();
+        let mut seen_readings: HashSet<String> = HashSet::new();
+
+        for reading in &entry.readings {
+            let norm_reading = katakana_to_hiragana(reading);
+            if norm_reading.is_empty() || !seen_readings.insert(norm_reading.clone()) {
+                continue;
+            }
+            let mut merged: Vec<u8> = Vec::new();
+            for kanji in &entry.kanji {
+                for acc in self.lookup(kanji, &norm_reading) {
+                    if !merged.contains(&acc) {
+                        merged.push(acc);
+                    }
+                }
+            }
+            if merged.is_empty() {
+                for acc in self.lookup(reading, &norm_reading) {
+                    if !merged.contains(&acc) {
+                        merged.push(acc);
+                    }
+                }
+            }
+            if !merged.is_empty() {
+                results.push(PitchAccentInfo {
+                    reading: reading.clone(),
+                    accents: merged,
+                });
+            }
+        }
+
+        entry.pitch_accents = results;
+    }
+
+    pub fn annotate_sentence(&self, text: &str) -> Result<Vec<SentencePitchToken>, String> {
+        let analysis = analyze_japanese(text)?;
+        let mut tokens = Vec::with_capacity(analysis.tokens.len());
+
+        for tok in analysis.tokens {
+            let is_non_content_pos = matches!(
+                tok.pos.as_str(),
+                "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞"
+            );
+            let accents = if tok.is_japanese && !is_non_content_pos {
+                let reading_hira = tok
+                    .reading
+                    .as_deref()
+                    .map(katakana_to_hiragana)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| katakana_to_hiragana(&tok.surface));
+
+                // Match exact surface+reading first. For conjugated stems where
+                // surface != base_form (e.g. `食べ` from `食べる`), do NOT apply the
+                // dictionary-form accent onto the truncated stem.
+                let exact = self.lookup(&tok.surface, &reading_hira);
+                if !exact.is_empty() {
+                    exact
+                } else if tok.surface == tok.base_form {
+                    self.lookup(&tok.base_form, &reading_hira)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            tokens.push(SentencePitchToken {
+                surface: tok.surface,
+                base_form: tok.base_form,
+                reading: tok.reading,
+                pos: tok.pos,
+                is_japanese: tok.is_japanese,
+                accents,
+            });
+        }
+
+        Ok(tokens)
+    }
+}
+
 // ── Resource Resolution & Singleton Registry ────────────────────────────────
 
-fn jmdict_resource_candidates(primary: &Path, current_exe: Option<&Path>) -> Vec<PathBuf> {
+fn bundled_resource_candidates(
+    primary: &Path,
+    rel_path: &str,
+    current_exe: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut candidates = vec![primary.to_path_buf()];
 
     if let Some(exe_dir) = current_exe.and_then(|exe| exe.parent()) {
-        candidates.push(exe_dir.join(JMDICT_RESOURCE_REL_PATH));
-        candidates.push(exe_dir.join("build").join(JMDICT_RESOURCE_REL_PATH));
+        candidates.push(exe_dir.join(rel_path));
+        candidates.push(exe_dir.join("build").join(rel_path));
 
         // Walk up to 4 ancestors from exe_dir (covers `src-tauri/target/<profile>/`
         // and `src-tauri/target/<triple>/<profile>/`) without hardcoding dev paths.
         for ancestor in exe_dir.ancestors().skip(1).take(4) {
-            candidates.push(ancestor.join(JMDICT_RESOURCE_REL_PATH));
+            candidates.push(ancestor.join(rel_path));
         }
     }
 
     candidates
 }
 
-fn resolve_jmdict_resource_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn jmdict_resource_candidates(primary: &Path, current_exe: Option<&Path>) -> Vec<PathBuf> {
+    bundled_resource_candidates(primary, JMDICT_RESOURCE_REL_PATH, current_exe)
+}
+
+fn resolve_bundled_resource_path(
+    app: &AppHandle,
+    rel_path: &str,
+    label: &str,
+) -> Result<PathBuf, String> {
     let primary = app
         .path()
-        .resolve(
-            JMDICT_RESOURCE_REL_PATH,
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| format!("Failed to resolve JMdict resource path: {e}"))?;
+        .resolve(rel_path, tauri::path::BaseDirectory::Resource)
+        .map_err(|e| format!("Failed to resolve {label} resource path: {e}"))?;
 
     let current_exe = std::env::current_exe().ok();
-    let candidates = jmdict_resource_candidates(&primary, current_exe.as_deref());
+    let candidates = bundled_resource_candidates(&primary, rel_path, current_exe.as_deref());
 
     if let Some(found) = candidates.into_iter().find(|path| path.exists()) {
         return Ok(found);
     }
 
     Err(format!(
-        "JMdict dictionary resource not found at {}",
+        "{label} resource not found at {}",
         primary.display()
     ))
 }
 
 static DICTIONARY_BACKEND: OnceLock<Result<Arc<dyn DictionaryBackend>, String>> = OnceLock::new();
+static PITCH_ACCENT_INDEX: OnceLock<Result<Arc<KanjiumPitchIndex>, String>> = OnceLock::new();
 
 fn get_dictionary_backend(app: &AppHandle) -> Result<Arc<dyn DictionaryBackend>, String> {
     let result = DICTIONARY_BACKEND.get_or_init(|| {
-        let path = resolve_jmdict_resource_path(app)?;
+        let path = resolve_bundled_resource_path(app, JMDICT_RESOURCE_REL_PATH, "JMdict dictionary")?;
         let backend = JmdictCommonBackend::load_from_gz_path(&path)?;
         Ok(Arc::new(backend) as Arc<dyn DictionaryBackend>)
     });
 
     match result {
         Ok(backend) => Ok(Arc::clone(backend)),
+        Err(msg) => Err(msg.clone()),
+    }
+}
+
+fn get_pitch_accent_index(app: &AppHandle) -> Result<Arc<KanjiumPitchIndex>, String> {
+    let result = PITCH_ACCENT_INDEX.get_or_init(|| {
+        let path = resolve_bundled_resource_path(
+            app,
+            KANJIUM_RESOURCE_REL_PATH,
+            "Kanjium pitch accent",
+        )?;
+        let index = KanjiumPitchIndex::load_from_gz_path(&path)?;
+        Ok(Arc::new(index))
+    });
+
+    match result {
+        Ok(index) => Ok(Arc::clone(index)),
         Err(msg) => Err(msg.clone()),
     }
 }
@@ -848,10 +1118,29 @@ pub async fn lookup_japanese_dictionary(
     let cap = limit.unwrap_or(DEFAULT_LOOKUP_LIMIT);
     tokio::task::spawn_blocking(move || {
         let backend = get_dictionary_backend(&app)?;
-        backend.lookup(&query, reading_hint.as_deref(), cap)
+        let mut entries = backend.lookup(&query, reading_hint.as_deref(), cap)?;
+        if let Ok(pitch_index) = get_pitch_accent_index(&app) {
+            for entry in &mut entries {
+                pitch_index.enrich_entry(entry);
+            }
+        }
+        Ok(entries)
     })
     .await
     .map_err(|e| format!("Dictionary lookup task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lookup_sentence_pitch_accents(
+    app: AppHandle,
+    text: String,
+) -> Result<Vec<SentencePitchToken>, String> {
+    tokio::task::spawn_blocking(move || {
+        let pitch_index = get_pitch_accent_index(&app)?;
+        pitch_index.annotate_sentence(&text)
+    })
+    .await
+    .map_err(|e| format!("Pitch accent lookup task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1172,5 +1461,90 @@ mod tests {
         assert!(candidates.contains(&PathBuf::from(
             "/app/src-tauri/resources/jmdict-eng-common.json.gz"
         )));
+    }
+
+    fn bundled_kanjium_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(KANJIUM_RESOURCE_REL_PATH)
+    }
+
+    #[test]
+    fn parses_kanjium_accent_lists_with_pos_tags_and_deduplicates() {
+        assert_eq!(parse_kanjium_accent_list("0"), vec![0]);
+        assert_eq!(parse_kanjium_accent_list("0,2"), vec![0, 2]);
+        assert_eq!(parse_kanjium_accent_list("(副)0,(名)3"), vec![0, 3]);
+        assert_eq!(parse_kanjium_accent_list("(名)2,(代)2,0"), vec![2, 0]);
+        assert!(parse_kanjium_accent_list("").is_empty());
+    }
+
+    #[test]
+    fn kanjium_pitch_index_loads_classic_minimal_pairs_and_loanwords() {
+        let index = KanjiumPitchIndex::load_from_gz_path(&bundled_kanjium_path())
+            .expect("load bundled kanjium-accents.tsv.gz");
+        assert!(index.entry_count() > 100_000);
+
+        // Minimal pairs: 箸 (chopsticks) [1] vs 橋 (bridge) [2] vs 端 (edge) [0]
+        assert_eq!(index.lookup("箸", "はし"), vec![1]);
+        assert_eq!(index.lookup("橋", "はし"), vec![2]);
+        assert_eq!(index.lookup("端", "はし"), vec![0]);
+
+        // 雨 (rain) [1] vs 飴 (candy) [0]
+        assert_eq!(index.lookup("雨", "あめ"), vec![1]);
+        assert_eq!(index.lookup("飴", "あめ"), vec![0]);
+
+        // Verbs, readings, loanwords, digraphs
+        assert_eq!(index.lookup("食べる", "たべる"), vec![2]);
+        assert_eq!(index.lookup("日本", "にほん"), vec![2]);
+        assert_eq!(index.lookup("日本", "にっぽん"), vec![3]);
+        assert_eq!(index.lookup("社会", "しゃかい"), vec![1]);
+        assert_eq!(index.lookup("コーヒー", "コーヒー"), vec![3]);
+    }
+
+    #[test]
+    fn kanjium_enriches_jmdict_entries_and_annotates_sentences_without_stem_fabrication() {
+        let dict = JmdictCommonBackend::load_from_gz_path(&bundled_jmdict_path())
+            .expect("load jmdict");
+        let pitch = KanjiumPitchIndex::load_from_gz_path(&bundled_kanjium_path())
+            .expect("load kanjium");
+
+        let mut bridge_hits = dict.lookup("橋", Some("はし"), 3).expect("lookup 橋");
+        assert!(!bridge_hits.is_empty());
+        pitch.enrich_entry(&mut bridge_hits[0]);
+        assert!(
+            bridge_hits[0]
+                .pitch_accents
+                .iter()
+                .any(|p| p.reading == "はし" && p.accents.contains(&2)),
+            "Expected 橋 (はし) to have pitch [2], got {:?}",
+            bridge_hits[0].pitch_accents
+        );
+
+        let tokens = pitch
+            .annotate_sentence("N5の雨の日に橋を食べました。")
+            .expect("annotate sentence");
+        assert!(
+            tokens.iter().any(|t| !t.is_japanese),
+            "Expected non-Japanese tokens from N5"
+        );
+        assert!(
+            tokens
+                .iter()
+                .filter(|t| !t.is_japanese)
+                .all(|t| t.accents.is_empty()),
+            "Latin/number tokens must have no pitch"
+        );
+
+        let rain = tokens.iter().find(|t| t.surface == "雨").expect("雨 token");
+        assert_eq!(rain.accents, vec![1]);
+
+        let bridge = tokens.iter().find(|t| t.surface == "橋").expect("橋 token");
+        assert_eq!(bridge.accents, vec![2]);
+
+        // Truncated verb stem `食べ` (from `食べる`) must NOT receive fabricated dictionary accent
+        let tabe_stem = tokens.iter().find(|t| t.surface == "食べ").expect("食べ stem");
+        assert!(
+            tabe_stem.accents.is_empty(),
+            "Truncated conjugated stem should not get dictionary-form pitch: {:?}",
+            tabe_stem.accents
+        );
     }
 }
