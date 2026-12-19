@@ -512,8 +512,12 @@ Japanese morphological tokenization uses [Lindera](https://github.com/lindera/li
 ### Kanjium Pitch Accent Data
 
 Offline Japanese pitch accent data (`resources/kanjium-accents.tsv.gz`) is sourced
-from [Kanjium](https://github.com/mifunetoshiro/kanjium) and licensed under
+from [Kanjium](https://github.com/mifunetoshiro/kanjium)
+(`https://raw.githubusercontent.com/mifunetoshiro/kanjium/master/data/source_files/raw/accents.txt`)
+and licensed under
 [Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/).
+Changes: `accents.txt` was gzip-compressed unchanged into
+`resources/kanjium-accents.tsv.gz` (`accents.txt` → `kanjium-accents.tsv.gz`).
 
 > The pitch accent notation, verb particle data, phonetics, homonyms and other
 > additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by
