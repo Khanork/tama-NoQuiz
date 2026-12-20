@@ -613,7 +613,7 @@ export function ShadowModeScreen({
       try {
         const canPlayAudio = await ensureTTSReady();
         if (canPlayAudio) {
-          await speak(line);
+          await speak(line, { useVoiceTuning: false });
         }
       } catch (err) {
         console.error("Shadow TTS error:", err);
@@ -748,7 +748,7 @@ export function ShadowModeScreen({
       if (!canPlayAudio) {
         return;
       }
-      await speak(currentPair.assistant.text);
+      await speak(currentPair.assistant.text, { useVoiceTuning: false });
     } catch (err) {
       console.error("Replay error:", err);
       setError(err instanceof Error ? err.message : t("shadow.replayFailed"));

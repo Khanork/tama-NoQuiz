@@ -58,9 +58,22 @@ import {
 import {
   type TTSEngineType,
   type VoiceOption,
+  type VoicevoxVoiceTuning,
+  DEFAULT_INTONATION_SCALE,
+  DEFAULT_PITCH_SCALE,
+  DEFAULT_VOICE_TUNING,
+  INTONATION_SCALE_STEP,
+  MAX_INTONATION_SCALE,
+  MAX_PITCH_SCALE,
+  MIN_INTONATION_SCALE,
+  MIN_PITCH_SCALE,
+  PITCH_SCALE_STEP,
   clearStoredVoicevoxCpuThreads,
   getStoredEngineType,
+  getStoredVoiceTuning,
+  resetStoredVoiceTuning,
   setStoredEngineType,
+  setStoredVoiceTuning,
   getDefaultVoiceId,
   setDefaultVoiceId,
   getAllVoiceOptions,
@@ -319,6 +332,9 @@ export function Settings() {
   const [engineAvailable, setEngineAvailable] = useState(false);
   const [voiceOptions, setVoiceOptions] = useState<VoiceOption[]>([]);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(getDefaultVoiceId());
+  const [voiceTuning, setVoiceTuning] = useState<VoicevoxVoiceTuning>(() =>
+    getStoredVoiceTuning(getDefaultVoiceId())
+  );
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [testingVoice, setTestingVoice] = useState(false);
 
@@ -795,6 +811,12 @@ export function Settings() {
     try {
       await speak("こんにちは！私はあなたの日本語の練習相手です。", {
         voiceId: selectedVoiceId,
+        ...(ttsEngine === "voicevox"
+          ? {
+              pitchScale: voiceTuning.pitchScale,
+              intonationScale: voiceTuning.intonationScale,
+            }
+          : {}),
       });
     } catch (err) {
       console.error("Failed to test voice:", err);
@@ -804,6 +826,35 @@ export function Settings() {
       setTestingVoice(false);
     }
   };
+
+  useEffect(() => {
+    setVoiceTuning(getStoredVoiceTuning(selectedVoiceId));
+  }, [selectedVoiceId]);
+
+  useEffect(() => {
+    const syncVoiceTuning = () => setVoiceTuning(getStoredVoiceTuning(selectedVoiceId));
+    window.addEventListener("tts-voice-tuning-changed", syncVoiceTuning);
+    return () => window.removeEventListener("tts-voice-tuning-changed", syncVoiceTuning);
+  }, [selectedVoiceId]);
+
+  const handlePitchChange = (rawValue: number) => {
+    const next = setStoredVoiceTuning(selectedVoiceId, { pitchScale: rawValue });
+    setVoiceTuning(next);
+  };
+
+  const handleIntonationChange = (rawValue: number) => {
+    const next = setStoredVoiceTuning(selectedVoiceId, { intonationScale: rawValue });
+    setVoiceTuning(next);
+  };
+
+  const handleResetVoiceTuning = () => {
+    resetStoredVoiceTuning(selectedVoiceId);
+    setVoiceTuning({ ...DEFAULT_VOICE_TUNING });
+  };
+
+  const isVoiceTuningDefault =
+    voiceTuning.pitchScale === DEFAULT_PITCH_SCALE &&
+    voiceTuning.intonationScale === DEFAULT_INTONATION_SCALE;
 
   const handleJlptChange = async (level: JLPTLevel) => {
     setJlptLevel(level);
@@ -2207,15 +2258,77 @@ export function Settings() {
                 </div>
               )}
 
-              {ttsEngine === "voicevox" && (
-                <div className="mt-3 border-t border-border pt-3">
+              {ttsEngine === "voicevox" ? (
+                <div className="mt-3 space-y-3 border-t border-border pt-3">
                   <SettingRow
                     label={t("settings.speechSpeed")}
                     description={t("settings.speechSpeedDescription")}
                     controlClassName="flex justify-end"
                     control={<SpeechRateControl size="settings" />}
                   />
+                  <SettingRow
+                    label={t("settings.voicePitch")}
+                    description={t("settings.voicePitchDescription")}
+                    controlClassName="flex items-center justify-end gap-3 lg:min-w-[260px]"
+                    control={
+                      <>
+                        <input
+                          id="voicevox-pitch-slider"
+                          type="range"
+                          aria-label={t("settings.voicePitch")}
+                          min={MIN_PITCH_SCALE}
+                          max={MAX_PITCH_SCALE}
+                          step={PITCH_SCALE_STEP}
+                          value={voiceTuning.pitchScale}
+                          onChange={(e) => handlePitchChange(Number(e.target.value))}
+                          className="w-40 accent-primary"
+                        />
+                        <span className="w-12 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                          {voiceTuning.pitchScale > 0 ? "+" : ""}
+                          {voiceTuning.pitchScale.toFixed(2)}
+                        </span>
+                      </>
+                    }
+                  />
+                  <SettingRow
+                    label={t("settings.voiceIntonation")}
+                    description={t("settings.voiceIntonationDescription")}
+                    controlClassName="flex items-center justify-end gap-3 lg:min-w-[260px]"
+                    control={
+                      <>
+                        <input
+                          id="voicevox-intonation-slider"
+                          type="range"
+                          aria-label={t("settings.voiceIntonation")}
+                          min={MIN_INTONATION_SCALE}
+                          max={MAX_INTONATION_SCALE}
+                          step={INTONATION_SCALE_STEP}
+                          value={voiceTuning.intonationScale}
+                          onChange={(e) => handleIntonationChange(Number(e.target.value))}
+                          className="w-40 accent-primary"
+                        />
+                        <span className="w-12 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                          {voiceTuning.intonationScale.toFixed(2)}
+                        </span>
+                      </>
+                    }
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isVoiceTuningDefault}
+                      onClick={handleResetVoiceTuning}
+                    >
+                      {t("settings.voiceTuningReset")}
+                    </Button>
+                  </div>
                 </div>
+              ) : (
+                <p className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">
+                  {t("settings.voiceTuningUnsupportedSbv2")}
+                </p>
               )}
             </div>
           </CardContent>
