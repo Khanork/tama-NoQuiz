@@ -47,7 +47,10 @@ import {
   getStoredEngineType,
   getStoredSpeechRate,
   getStoredVoiceId,
+  getStoredVoiceTuningMap,
   getStoredVoicevoxCpuThreads,
+  replaceStoredVoiceTuningMap,
+  sanitizeVoiceTuningMap,
   setSBV2BaseUrl,
   setStoredEngineType,
   setStoredSpeechRate,
@@ -358,6 +361,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
         value.voicevoxCpuThreads >= 1 &&
         value.voicevoxCpuThreads <= MAX_CPU_THREADS)) &&
     isString(value.sbv2BaseUrl) &&
+    (value.voicevoxVoiceTuning === undefined || isRecord(value.voicevoxVoiceTuning)) &&
     (value.transcriptionEngine === "local" || value.transcriptionEngine === "openai") &&
     (value.whisperModel === undefined || isWhisperModelId(value.whisperModel)) &&
     (value.whisperCpuThreads === undefined ||
@@ -438,6 +442,16 @@ export function validateAccountBundle(value: unknown): AccountBundleV1 {
         : restPrefs;
   }
 
+  if (cleanedPreferences.voicevoxVoiceTuning !== undefined) {
+    const sanitizedTuning = sanitizeVoiceTuningMap(cleanedPreferences.voicevoxVoiceTuning);
+    const { voicevoxVoiceTuning: _oldTuning, ...restPrefs } = cleanedPreferences;
+    void _oldTuning;
+    cleanedPreferences =
+      Object.keys(sanitizedTuning).length > 0
+        ? { ...restPrefs, voicevoxVoiceTuning: sanitizedTuning }
+        : restPrefs;
+  }
+
   return {
     ...withoutLegacyQuizzes,
     preferences: cleanedPreferences,
@@ -445,6 +459,7 @@ export function validateAccountBundle(value: unknown): AccountBundleV1 {
 }
 
 export function getAccountPreferences(): AccountPreferences {
+  const voiceTuning = getStoredVoiceTuningMap();
   return {
     appLocale: getAppLocale(),
     apiOnboardingDismissed: isApiOnboardingDismissed(),
@@ -462,6 +477,7 @@ export function getAccountPreferences(): AccountPreferences {
     ttsEngine: getStoredEngineType(),
     ttsVoiceId: getStoredVoiceId(),
     ttsSpeechRate: getStoredSpeechRate(),
+    ...(Object.keys(voiceTuning).length > 0 ? { voicevoxVoiceTuning: voiceTuning } : {}),
     voicevoxCpuThreads: getStoredVoicevoxCpuThreads(),
     sbv2BaseUrl: getSBV2BaseUrl(),
     transcriptionEngine: getTranscriptionEngine(),
@@ -487,6 +503,9 @@ export async function applyAccountPreferences(preferences: AccountPreferences): 
   setStoredEngineType(preferences.ttsEngine);
   if (preferences.ttsSpeechRate !== undefined) {
     setStoredSpeechRate(preferences.ttsSpeechRate);
+  }
+  if (preferences.voicevoxVoiceTuning !== undefined) {
+    replaceStoredVoiceTuningMap(preferences.voicevoxVoiceTuning);
   }
 
   if (preferences.ttsVoiceId) {

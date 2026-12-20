@@ -281,6 +281,7 @@ export interface AccountPreferences {
   ttsEngine: "voicevox" | "sbv2";
   ttsVoiceId: string | null;
   ttsSpeechRate?: number;
+  voicevoxVoiceTuning?: Record<string, { pitchScale: number; intonationScale: number }>;
   voicevoxCpuThreads?: number | null;
   sbv2BaseUrl: string;
   transcriptionEngine: "local" | "openai";

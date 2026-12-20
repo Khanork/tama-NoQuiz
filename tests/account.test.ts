@@ -7,6 +7,7 @@ import {
   getAccountPreferences,
   validateAccountBundle,
 } from "@/services/account";
+import { getStoredVoiceTuning, setStoredVoiceTuning } from "@/services/tts";
 import { formatSenseiMessageForModel } from "@/services/sensei";
 import { installMockBrowserStorage } from "./helpers/browser-env";
 
@@ -106,6 +107,39 @@ describe("account.ts", () => {
     expect(validated.preferences.whisperModel).toBeUndefined();
     expect(validated.preferences.whisperCpuThreads).toBeUndefined();
     expect(validated.preferences.voicevoxCpuThreads).toBeUndefined();
+    expect(validated.preferences.voicevoxVoiceTuning).toBeUndefined();
+  });
+
+  it("round-trips voicevoxVoiceTuning in backups and clamps dirty restore values", async () => {
+    installMockBrowserStorage();
+    localStorage.setItem("tama_app_locale", "en");
+    setStoredVoiceTuning("2", { pitchScale: 0.06, intonationScale: 1.25 });
+
+    const prefs = getAccountPreferences();
+    expect(prefs.voicevoxVoiceTuning).toEqual({
+      "2": { pitchScale: 0.06, intonationScale: 1.25 },
+    });
+
+    const dirtyBackup = makeLegacyBackupObject();
+    Object.assign(dirtyBackup.preferences, {
+      voicevoxVoiceTuning: {
+        "2": { pitchScale: 99, intonationScale: -5 },
+        "11": { pitchScale: "bad", intonationScale: Number.POSITIVE_INFINITY },
+        "74": { pitchScale: Number.NaN, intonationScale: 1.13 },
+        "   ": { pitchScale: 0.1, intonationScale: 1.2 },
+      },
+    });
+
+    const validated = validateAccountBundle(dirtyBackup);
+    expect(validated.preferences.voicevoxVoiceTuning).toEqual({
+      "2": { pitchScale: 0.15, intonationScale: 0.5 },
+      "74": { pitchScale: 0, intonationScale: 1.15 },
+    });
+
+    await applyAccountPreferences(validated.preferences);
+    expect(getStoredVoiceTuning("2")).toEqual({ pitchScale: 0.15, intonationScale: 0.5 });
+    expect(getStoredVoiceTuning("11")).toEqual({ pitchScale: 0, intonationScale: 1 });
+    expect(getStoredVoiceTuning("74")).toEqual({ pitchScale: 0, intonationScale: 1.15 });
   });
 
   it("accepts modern backups containing repetitions, voiceInputMode, localToolsEnabled, and taskModelRouting", () => {

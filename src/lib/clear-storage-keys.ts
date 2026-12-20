@@ -13,6 +13,7 @@ export const CLEAR_ALL_LOCAL_STORAGE_KEYS = [
   "tama_tts_voice_id",
   "tama_sbv2_url",
   "tama_tts_speech_rate",
+  "tama_voicevox_voice_tuning",
   "tama_voice_input_mode",
   "tama.skippedUpdateVersion",
   "tama_voicevox_speaker_id",
