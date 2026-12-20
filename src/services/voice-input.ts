@@ -17,6 +17,7 @@ export interface MicLevelPayload {
   clipping: boolean;
   deviceName: string;
   fellBackToDefault: boolean;
+  noiseFloorDb?: number;
 }
 
 const VOICE_INPUT_MODE_KEY = "tama_voice_input_mode";

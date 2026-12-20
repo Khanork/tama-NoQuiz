@@ -3,6 +3,15 @@ export const MIC_CLIPPING_PEAK_THRESHOLD = 0.98;
 export const MIC_QUIET_GRACE_MS = 2500;
 export const MIC_METER_MIN_DB = -55;
 export const MIC_METER_MAX_DB = 0;
+/**
+ * Noise floor warning threshold (dBFS) for the Settings mic monitor.
+ * Origin of -35 dBFS (measured in HUM-A on 2026-12-20):
+ * - Bluetooth HFP median noise floor: -79.4 dBFS (-81.0 to -71.4 dBFS)
+ * - Wired headset with 50 Hz mains hum median: -28.7 dBFS (legacy) / -24.5 dBFS (stage2)
+ * - Wired headset silence clip (#20): -26.9 dBFS
+ * -35 dBFS separates normal quiet mics from elevated hum/noise with ~6 dB margin.
+ */
+export const MIC_HIGH_NOISE_FLOOR_DB = -35;
 
 export type MicLevelHealth = "idle" | "too-quiet" | "good" | "clipping";
 
@@ -64,4 +73,22 @@ export function formatDbReadout(db: number): string {
     return "-60 dB";
   }
   return `${Math.round(db)} dB`;
+}
+
+export function isNoiseFloorHigh(noiseFloorDb: number | null | undefined): boolean {
+  return (
+    typeof noiseFloorDb === "number" &&
+    Number.isFinite(noiseFloorDb) &&
+    noiseFloorDb > MIC_HIGH_NOISE_FLOOR_DB
+  );
+}
+
+export function formatNoiseFloorReadout(noiseFloorDb: number | null | undefined): string {
+  if (typeof noiseFloorDb !== "number" || !Number.isFinite(noiseFloorDb)) {
+    return "—";
+  }
+  if (noiseFloorDb <= -59.5) {
+    return "-60 dBFS";
+  }
+  return `${Math.round(noiseFloorDb)} dBFS`;
 }

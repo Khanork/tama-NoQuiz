@@ -105,6 +105,8 @@ pub struct MicLevelPayload {
     pub clipping: bool,
     pub device_name: String,
     pub fell_back_to_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise_floor_db: Option<f32>,
 }
 
 enum SegmentSink {
@@ -456,6 +458,93 @@ pub fn compute_clipping_ratio(samples: &[f32]) -> f32 {
     clipped as f32 / samples.len() as f32
 }
 
+const NOISE_FLOOR_FRAME_MS: usize = 32;
+const NOISE_FLOOR_WINDOW_FRAMES: usize = 96; // ~3.07 s rolling history at 32 ms/frame
+const NOISE_FLOOR_PERCENTILE: f32 = 0.20;
+const NOISE_FLOOR_SMOOTH_ALPHA: f32 = 0.25;
+const NOISE_FLOOR_MIN_DB: f32 = -60.0;
+
+fn rms_to_dbfs_clamped(rms: f32) -> f32 {
+    if !rms.is_finite() || rms <= 0.0 {
+        return NOISE_FLOOR_MIN_DB;
+    }
+    (20.0 * rms.max(1e-6).log10()).clamp(NOISE_FLOOR_MIN_DB, 0.0)
+}
+
+/// Estimate background noise floor (dBFS) from the 20th percentile of 32 ms frame RMS values.
+/// Returns `None` when no finite frame values are available (never returns `NaN`).
+pub fn compute_noise_floor_db_from_frame_rms(frame_rms: &[f32]) -> Option<f32> {
+    let mut vals: Vec<f32> = frame_rms
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .collect();
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let idx = (((vals.len() - 1) as f32) * NOISE_FLOOR_PERCENTILE)
+        .round()
+        .clamp(0.0, (vals.len() - 1) as f32) as usize;
+    Some(rms_to_dbfs_clamped(vals[idx]))
+}
+
+/// Stateful rolling estimator for microphone noise floor (dBFS) computed from 32 ms frame RMS
+/// values using a 20th-percentile window with exponential smoothing.
+pub struct NoiseFloorTracker {
+    frame_samples: usize,
+    pending: Vec<f32>,
+    history: std::collections::VecDeque<f32>,
+    smoothed_db: Option<f32>,
+}
+
+impl NoiseFloorTracker {
+    pub fn new(sample_rate: u32) -> Self {
+        let frame_samples = ((sample_rate as usize) * NOISE_FLOOR_FRAME_MS / 1000).max(1);
+        Self {
+            frame_samples,
+            pending: Vec::with_capacity(frame_samples),
+            history: std::collections::VecDeque::with_capacity(NOISE_FLOOR_WINDOW_FRAMES),
+            smoothed_db: None,
+        }
+    }
+
+    pub fn push_samples(&mut self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.pending.extend_from_slice(samples);
+        let mut updated = false;
+        while self.pending.len() >= self.frame_samples {
+            let drain: Vec<f32> = self.pending.drain(..self.frame_samples).collect();
+            let (rms, _peak, _db, _clip) = compute_audio_level(&drain);
+            if rms.is_finite() {
+                if self.history.len() >= NOISE_FLOOR_WINDOW_FRAMES {
+                    self.history.pop_front();
+                }
+                self.history.push_back(rms);
+                updated = true;
+            }
+        }
+        if updated {
+            let snapshot: Vec<f32> = self.history.iter().copied().collect();
+            if let Some(raw_db) = compute_noise_floor_db_from_frame_rms(&snapshot) {
+                self.smoothed_db = Some(match self.smoothed_db {
+                    Some(prev) => {
+                        let next = prev + NOISE_FLOOR_SMOOTH_ALPHA * (raw_db - prev);
+                        next.clamp(NOISE_FLOOR_MIN_DB, 0.0)
+                    }
+                    None => raw_db,
+                });
+            }
+        }
+    }
+
+    pub fn noise_floor_db(&self) -> Option<f32> {
+        self.smoothed_db.filter(|v| v.is_finite())
+    }
+}
+
 /// Compute `(rms, peak, db, clipping)` for a mono f32 PCM slice.
 pub fn compute_audio_level(samples: &[f32]) -> (f32, f32, f32, bool) {
     if samples.is_empty() {
@@ -758,6 +847,78 @@ mod tests {
         let (_rms_c, peak_c, _db_c, clip_c) = compute_audio_level(&[0.1, -0.99, 0.2]);
         assert!((peak_c - 0.99).abs() < 1e-4);
         assert!(clip_c);
+    }
+
+    #[test]
+    fn noise_floor_tracker_handles_empty_short_silence_flat_noise_and_sine_plus_noise() {
+        use super::{compute_noise_floor_db_from_frame_rms, NoiseFloorTracker};
+
+        // Empty and shorter than 32 ms (< 512 samples at 16 kHz) must return None (never NaN).
+        let mut empty = NoiseFloorTracker::new(16000);
+        empty.push_samples(&[]);
+        assert_eq!(empty.noise_floor_db(), None);
+        empty.push_samples(&vec![0.1; 100]);
+        assert_eq!(empty.noise_floor_db(), None);
+        assert_eq!(compute_noise_floor_db_from_frame_rms(&[]), None);
+        assert_eq!(compute_noise_floor_db_from_frame_rms(&[f32::NAN]), None);
+
+        // Digital silence -> -60.0 dBFS floor.
+        let mut silence = NoiseFloorTracker::new(16000);
+        silence.push_samples(&vec![0.0; 16000]);
+        let sil_db = silence.noise_floor_db().expect("silence db");
+        assert!(sil_db.is_finite());
+        assert!((sil_db - (-60.0)).abs() <= 1.0, "expected -60 dBFS, got {sil_db}");
+
+        // Flat synthetic noise (deterministic LCG uniform noise scaled to target RMS 0.05 -> -26.02 dBFS).
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        let target_rms = 0.05_f32;
+        let flat_noise: Vec<f32> = (0..16000 * 2)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let u = ((state >> 33) as f32) / (u32::MAX as f32 / 2.0) - 1.0; // approx [-1, 1]
+                // Uniform [-1, 1] has RMS 1/sqrt(3)
+                u * target_rms * 3.0_f32.sqrt()
+            })
+            .collect();
+        let expected_flat_db = 20.0 * target_rms.log10();
+        let mut flat_tracker = NoiseFloorTracker::new(16000);
+        flat_tracker.push_samples(&flat_noise);
+        let flat_db = flat_tracker.noise_floor_db().expect("flat db");
+        assert!(flat_db.is_finite());
+        assert!(
+            (flat_db - expected_flat_db).abs() <= 1.0,
+            "expected {expected_flat_db:.2} dBFS ± 1 dB, got {flat_db:.2}"
+        );
+
+        // Sine bursts + quiet noise floor: 50% quiet floor (rms ~0.01 = -40 dBFS) + 50% loud 1 kHz sine (amp 0.5).
+        // 20th percentile must track the noise floor within ± 1 dB, not the sine bursts.
+        let floor_rms = 0.01_f32;
+        let expected_floor_db = 20.0 * floor_rms.log10();
+        let mut mixed = Vec::with_capacity(16000 * 3);
+        let chunk = 512usize; // 32 ms
+        for frame_idx in 0..90 {
+            let add_sine = frame_idx % 2 == 1;
+            for n in 0..chunk {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let u = ((state >> 33) as f32) / (u32::MAX as f32 / 2.0) - 1.0;
+                let noise = u * floor_rms * 3.0_f32.sqrt();
+                let sine = if add_sine {
+                    let t = (frame_idx * chunk + n) as f32 / 16000.0;
+                    0.5 * (2.0 * std::f32::consts::PI * 1000.0 * t).sin()
+                } else {
+                    0.0
+                };
+                mixed.push(noise + sine);
+            }
+        }
+        let mut mixed_tracker = NoiseFloorTracker::new(16000);
+        mixed_tracker.push_samples(&mixed);
+        let mixed_db = mixed_tracker.noise_floor_db().expect("mixed db");
+        assert!(mixed_db.is_finite());
+        assert!(
+            (mixed_db - expected_floor_db).abs() <= 1.0,
+            "expected {expected_floor_db:.2} dBFS ± 1 dB, got {mixed_db:.2}"
+        );
     }
 
     #[test]
@@ -1751,7 +1912,7 @@ fn run_mic_monitor_worker(
 
     let device_name = device.name().unwrap_or_else(|_| "Default Microphone".to_string());
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let (stream, _sample_rate, _channels, _fmt) = match open_input_stream(&device, tx) {
+    let (stream, sample_rate, _channels, _fmt) = match open_input_stream(&device, tx) {
         Ok(res) => res,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -1762,6 +1923,7 @@ fn run_mic_monitor_worker(
     let _ = ready_tx.send(Ok(device_name.clone()));
 
     let mut window_buf: Vec<f32> = Vec::with_capacity(4096);
+    let mut noise_floor = NoiseFloorTracker::new(sample_rate);
     let mut last_emit = Instant::now();
 
     while !shutdown.load(Ordering::Relaxed) {
@@ -1775,6 +1937,7 @@ fn run_mic_monitor_worker(
 
         if last_emit.elapsed() >= Duration::from_millis(MIC_MONITOR_INTERVAL_MS) {
             let (rms, peak, db, clipping) = compute_audio_level(&window_buf);
+            noise_floor.push_samples(&window_buf);
             window_buf.clear();
             let _ = app.emit(
                 "mic-monitor-level",
@@ -1785,6 +1948,7 @@ fn run_mic_monitor_worker(
                     clipping,
                     device_name: device_name.clone(),
                     fell_back_to_default: fell_back,
+                    noise_floor_db: noise_floor.noise_floor_db(),
                 },
             );
             last_emit = Instant::now();

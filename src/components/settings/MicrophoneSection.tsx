@@ -7,6 +7,8 @@ import { useI18n } from "@/i18n";
 import {
   classifyMicLevel,
   formatDbReadout,
+  formatNoiseFloorReadout,
+  isNoiseFloorHigh,
   rmsToMeterPercent,
   type MicLevelHealth,
 } from "@/lib/mic-level";
@@ -49,6 +51,7 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
   const [meterPercent, setMeterPercent] = useState(0);
   const [peakPercent, setPeakPercent] = useState(0);
   const [dbReadout, setDbReadout] = useState("-60 dB");
+  const [noiseFloorDb, setNoiseFloorDb] = useState<number | null>(null);
   const [health, setHealth] = useState<MicLevelHealth>("idle");
 
   const isTestingRef = useRef(false);
@@ -63,6 +66,7 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
     setMeterPercent(0);
     setPeakPercent(0);
     setDbReadout("-60 dB");
+    setNoiseFloorDb(null);
     setHealth("idle");
     setFellBackToDefault(false);
   }, []);
@@ -139,6 +143,11 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
           setMeterPercent(nextMeter);
           setPeakPercent(nextPeak);
           setDbReadout(formatDbReadout(payload.db));
+          setNoiseFloorDb(
+            typeof payload.noiseFloorDb === "number" && Number.isFinite(payload.noiseFloorDb)
+              ? payload.noiseFloorDb
+              : null
+          );
           setActiveDeviceName(payload.deviceName);
           setFellBackToDefault(payload.fellBackToDefault);
           setHealth(
@@ -366,6 +375,26 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
                   ? t("settings.micLevelGoodHint")
                   : t("settings.micLevelIdleHint")}
           </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">{t("settings.micNoiseFloorLabel")}</span>
+            <span
+              className={`font-mono ${
+                isNoiseFloorHigh(noiseFloorDb)
+                  ? "text-amber-600 dark:text-amber-400 font-medium"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {formatNoiseFloorReadout(noiseFloorDb)}
+            </span>
+          </div>
+
+          {isNoiseFloorHigh(noiseFloorDb) && (
+            <p className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{t("settings.micNoiseFloorHighWarning")}</span>
+            </p>
+          )}
 
           {fellBackToDefault && (
             <p className="text-xs text-amber-600 dark:text-amber-400">

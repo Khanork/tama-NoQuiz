@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   MIC_CLIPPING_PEAK_THRESHOLD,
+  MIC_HIGH_NOISE_FLOOR_DB,
   MIC_QUIET_GRACE_MS,
   MIC_QUIET_RMS_THRESHOLD,
   classifyMicLevel,
   formatDbReadout,
+  formatNoiseFloorReadout,
+  isNoiseFloorHigh,
   rmsToMeterPercent,
 } from "@/lib/mic-level";
 import {
@@ -75,6 +78,23 @@ describe("mic-level utilities", () => {
     expect(formatDbReadout(-72)).toBe("-60 dB");
     expect(formatDbReadout(-24.4)).toBe("-24 dB");
     expect(formatDbReadout(0)).toBe("0 dB");
+  });
+
+  it("flags noise floor strictly above threshold and formats safely", () => {
+    expect(MIC_HIGH_NOISE_FLOOR_DB).toBe(-35);
+    expect(isNoiseFloorHigh(undefined)).toBe(false);
+    expect(isNoiseFloorHigh(null)).toBe(false);
+    expect(isNoiseFloorHigh(Number.NaN)).toBe(false);
+    expect(isNoiseFloorHigh(-60)).toBe(false);
+    expect(isNoiseFloorHigh(-35)).toBe(false);
+    expect(isNoiseFloorHigh(-34.9)).toBe(true);
+    expect(isNoiseFloorHigh(-26.9)).toBe(true);
+
+    expect(formatNoiseFloorReadout(undefined)).toBe("—");
+    expect(formatNoiseFloorReadout(null)).toBe("—");
+    expect(formatNoiseFloorReadout(Number.NaN)).toBe("—");
+    expect(formatNoiseFloorReadout(-72)).toBe("-60 dBFS");
+    expect(formatNoiseFloorReadout(-26.9)).toBe("-27 dBFS");
   });
 });
 

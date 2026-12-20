@@ -580,6 +580,7 @@ fn run_sample_recorder_worker(
                     clipping,
                     device_name: device_name.clone(),
                     fell_back_to_default: fell_back,
+                    noise_floor_db: None,
                 },
             );
             last_emit = Instant::now();
