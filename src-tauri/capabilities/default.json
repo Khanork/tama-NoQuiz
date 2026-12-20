@@ -12,7 +12,6 @@
     "sql:allow-execute",
     "sql:allow-select",
     "sql:allow-close",
-    "updater:default",
     "dialog:default",
     "opener:default"
   ]

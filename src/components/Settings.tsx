@@ -1286,11 +1286,14 @@ export function Settings() {
       const result = await refreshAvailableUpdate();
       setMessage({
         type: "success",
-        text: result.status === "available" && result.version
-          ? t("sidebar.updateAvailableVersion", { version: result.version })
-          : appVersion
-            ? t("sidebar.upToDateVersion", { version: appVersion })
-            : t("sidebar.upToDate"),
+        text:
+          result.status === "disabled"
+            ? t("sidebar.updaterDisabled")
+            : result.status === "available" && result.version
+              ? t("sidebar.updateAvailableVersion", { version: result.version })
+              : appVersion
+                ? t("sidebar.upToDateVersion", { version: appVersion })
+                : t("sidebar.upToDate"),
       });
       setTimeout(() => setMessage(null), 3000);
     } catch (err) {
