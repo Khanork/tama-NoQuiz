@@ -2,9 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TTS_SYNTHESIS_CONCURRENCY,
   VOICEVOX_CPU_SYNTHESIS_CONCURRENCY,
+  clampIntonationScale,
+  clampPitchScale,
   clampSpeechRate,
   clearStoredVoiceId,
+  clearStoredVoiceTuningMap,
   createStreamingSpeaker,
+  DEFAULT_INTONATION_SCALE,
+  DEFAULT_PITCH_SCALE,
   DEFAULT_SPEECH_RATE,
   DEFAULT_VOICEVOX_SPEAKER_NAME,
   DEFAULT_VOICEVOX_STYLE_NAME,
@@ -13,11 +18,16 @@ import {
   getStoredEngineType,
   getStoredSpeechRate,
   getStoredVoiceId,
+  getStoredVoiceTuning,
+  getStoredVoiceTuningMap,
   initializeTTS,
   registerEngine,
+  resetStoredVoiceTuning,
   setStoredEngineType,
   setStoredSpeechRate,
   setStoredVoiceId,
+  setStoredVoiceTuning,
+  speak,
   stopCurrentAudio,
   stripJapaneseReadingAnnotations,
   type TTSEngine,
@@ -51,6 +61,46 @@ describe("tts.ts", () => {
     expect(getEnglishVoiceDisplayName("ずんだもん (あまあま)")).toBe("Zundamon (Sweet)");
     expect(getEnglishVoiceDisplayName("琴詠ニア (ノーマル)")).toBe("Kotoyomi Nia (Normal)");
     expect(getEnglishVoiceDisplayName("CustomVoice")).toBe("CustomVoice");
+  });
+
+  it("clamps pitchScale and intonationScale safely for bad and out-of-range inputs", () => {
+    expect(clampPitchScale(Number.NaN)).toBe(DEFAULT_PITCH_SCALE);
+    expect(clampPitchScale(Number.POSITIVE_INFINITY)).toBe(DEFAULT_PITCH_SCALE);
+    expect(clampPitchScale(Number.NEGATIVE_INFINITY)).toBe(DEFAULT_PITCH_SCALE);
+    expect(clampPitchScale("0.1" as unknown as number)).toBe(DEFAULT_PITCH_SCALE);
+    expect(clampPitchScale(-0.9)).toBe(-0.15);
+    expect(clampPitchScale(0.9)).toBe(0.15);
+    expect(clampPitchScale(0.034)).toBe(0.03);
+    expect(Object.is(clampPitchScale(-0.001), 0)).toBe(true);
+
+    expect(clampIntonationScale(Number.NaN)).toBe(DEFAULT_INTONATION_SCALE);
+    expect(clampIntonationScale(Number.POSITIVE_INFINITY)).toBe(DEFAULT_INTONATION_SCALE);
+    expect(clampIntonationScale("1.2" as unknown as number)).toBe(DEFAULT_INTONATION_SCALE);
+    expect(clampIntonationScale(-1)).toBe(0.5);
+    expect(clampIntonationScale(3)).toBe(1.5);
+    expect(clampIntonationScale(1.13)).toBe(1.15);
+  });
+
+  it("stores, reads, and resets voice tuning per speakerId without touching speechRate", () => {
+    installMockBrowserStorage();
+    setStoredSpeechRate(1.3);
+
+    expect(getStoredVoiceTuning("2")).toEqual({ pitchScale: 0, intonationScale: 1 });
+
+    setStoredVoiceTuning("2", { pitchScale: 0.08, intonationScale: 1.25 });
+    setStoredVoiceTuning("11", { pitchScale: -0.2, intonationScale: 2.5 });
+
+    expect(getStoredVoiceTuning("2")).toEqual({ pitchScale: 0.08, intonationScale: 1.25 });
+    expect(getStoredVoiceTuning("11")).toEqual({ pitchScale: -0.15, intonationScale: 1.5 });
+    expect(getStoredVoiceTuning("74")).toEqual({ pitchScale: 0, intonationScale: 1 });
+
+    resetStoredVoiceTuning("2");
+    expect(getStoredVoiceTuning("2")).toEqual({ pitchScale: 0, intonationScale: 1 });
+    expect(getStoredVoiceTuning("11")).toEqual({ pitchScale: -0.15, intonationScale: 1.5 });
+    expect(getStoredSpeechRate()).toBe(1.3);
+
+    clearStoredVoiceTuningMap();
+    expect(getStoredVoiceTuningMap()).toEqual({});
   });
 
   it("persists TTS preferences and selects default VOICEVOX voice on first init", async () => {
@@ -353,5 +403,58 @@ describe("tts.ts", () => {
     expect(init.available).toBe(true);
     expect(init.speakerId).toBe("74");
     expect(warmedIds).toEqual(["74"]);
+  });
+
+  it("sends clamped pitchScale and intonationScale to VOICEVOX /synthesis and honors useVoiceTuning=false", async () => {
+    installMockBrowserStorage();
+    setStoredEngineType("voicevox");
+    setStoredVoiceId("2");
+    setStoredSpeechRate(1.2);
+    setStoredVoiceTuning("2", { pitchScale: 0.07, intonationScale: 1.2 });
+
+    const synthesisBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/audio_query")) {
+        return new Response(
+          JSON.stringify({ speedScale: 1.0, pitchScale: 0.0, intonationScale: 1.0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/synthesis")) {
+        synthesisBodies.push(JSON.parse(String(init?.body)));
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Direct engine call with out-of-range values gets clamped before POST /synthesis.
+    await voicevoxEngine.synthesize("こんにちは。", "2", {
+      speechRate: 1.2,
+      pitchScale: 0.9,
+      intonationScale: 0.1,
+    });
+    expect(synthesisBodies[0]).toEqual({
+      speedScale: 1.2,
+      pitchScale: 0.15,
+      intonationScale: 0.5,
+    });
+
+    // speak() with default useVoiceTuning (true) applies stored per-speaker tuning.
+    await speak("こんにちは。");
+    expect(synthesisBodies[1]).toEqual({
+      speedScale: 1.2,
+      pitchScale: 0.07,
+      intonationScale: 1.2,
+    });
+
+    // speak() with useVoiceTuning=false (Shadow Mode) resets pitch=0.0 & intonation=1.0, keeps speedRate.
+    await speak("こんにちは。", { useVoiceTuning: false });
+    expect(synthesisBodies[2]).toEqual({
+      speedScale: 1.2,
+      pitchScale: 0,
+      intonationScale: 1,
+    });
   });
 });

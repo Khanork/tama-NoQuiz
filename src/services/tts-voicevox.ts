@@ -3,7 +3,15 @@
  * Wraps the VOICEVOX REST API (localhost:50021) behind the TTSEngine interface.
  */
 
-import type { TTSEngine, TTSSpeaker, TTSynthesisOptions } from "./tts";
+import {
+  clampIntonationScale,
+  clampPitchScale,
+  DEFAULT_INTONATION_SCALE,
+  DEFAULT_PITCH_SCALE,
+  type TTSEngine,
+  type TTSSpeaker,
+  type TTSynthesisOptions,
+} from "./tts";
 
 const VOICEVOX_BASE_URL = "http://localhost:50021";
 
@@ -15,6 +23,8 @@ interface VoicevoxSpeakerInfo {
 
 interface VoicevoxAudioQuery extends Record<string, unknown> {
   speedScale?: number;
+  pitchScale?: number;
+  intonationScale?: number;
 }
 
 async function createAudioQuery(
@@ -122,6 +132,18 @@ export const voicevoxEngine: TTSEngine = {
     const query = await createAudioQuery(text, speakerId, options?.signal);
     if (options?.speechRate !== undefined) {
       query.speedScale = options.speechRate;
+    }
+    if (options?.pitchScale !== undefined) {
+      const clampedPitch = clampPitchScale(options.pitchScale);
+      if (clampedPitch !== DEFAULT_PITCH_SCALE) {
+        query.pitchScale = clampedPitch;
+      }
+    }
+    if (options?.intonationScale !== undefined) {
+      const clampedIntonation = clampIntonationScale(options.intonationScale);
+      if (clampedIntonation !== DEFAULT_INTONATION_SCALE) {
+        query.intonationScale = clampedIntonation;
+      }
     }
     return synthesizeFromQuery(query, speakerId, options?.signal);
   },

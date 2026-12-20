@@ -48,12 +48,17 @@ export function getDefaultSynthesisConcurrency(engineType: TTSEngineType): numbe
 
 export interface TTSynthesisOptions {
   speechRate?: number;
+  pitchScale?: number;
+  intonationScale?: number;
   signal?: AbortSignal;
 }
 
 export interface SpeakOptions {
   voiceId?: string;
   speechRate?: number;
+  pitchScale?: number;
+  intonationScale?: number;
+  useVoiceTuning?: boolean;
   onAmplitude?: (amplitude: number) => void;
   amplitudeSampleRate?: number;
   signal?: AbortSignal;
@@ -148,6 +153,154 @@ const STORAGE_KEY_VOICE = "tama_tts_voice_id";
 const STORAGE_KEY_SBV2_URL = "tama_sbv2_url";
 const STORAGE_KEY_SPEECH_RATE = "tama_tts_speech_rate";
 const STORAGE_KEY_VOICEVOX_CPU_THREADS = "tama_voicevox_cpu_threads";
+export const STORAGE_KEY_VOICEVOX_TUNING = "tama_voicevox_voice_tuning";
+
+export interface VoicevoxVoiceTuning {
+  pitchScale: number;
+  intonationScale: number;
+}
+
+export const MIN_PITCH_SCALE = -0.15;
+export const MAX_PITCH_SCALE = 0.15;
+export const PITCH_SCALE_STEP = 0.01;
+export const DEFAULT_PITCH_SCALE = 0;
+
+export const MIN_INTONATION_SCALE = 0.5;
+export const MAX_INTONATION_SCALE = 1.5;
+export const INTONATION_SCALE_STEP = 0.05;
+export const DEFAULT_INTONATION_SCALE = 1;
+
+export const DEFAULT_VOICE_TUNING: VoicevoxVoiceTuning = {
+  pitchScale: DEFAULT_PITCH_SCALE,
+  intonationScale: DEFAULT_INTONATION_SCALE,
+};
+
+export function clampPitchScale(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return DEFAULT_PITCH_SCALE;
+  }
+  const clamped = Math.min(MAX_PITCH_SCALE, Math.max(MIN_PITCH_SCALE, raw));
+  const rounded = Math.round(clamped * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function clampIntonationScale(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return DEFAULT_INTONATION_SCALE;
+  }
+  const clamped = Math.min(MAX_INTONATION_SCALE, Math.max(MIN_INTONATION_SCALE, raw));
+  return Math.round(clamped * 20) / 20;
+}
+
+export function sanitizeVoiceTuning(raw: unknown): VoicevoxVoiceTuning {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { ...DEFAULT_VOICE_TUNING };
+  }
+  const record = raw as Record<string, unknown>;
+  return {
+    pitchScale: clampPitchScale(record.pitchScale),
+    intonationScale: clampIntonationScale(record.intonationScale),
+  };
+}
+
+function isDefaultVoiceTuning(tuning: VoicevoxVoiceTuning): boolean {
+  return (
+    tuning.pitchScale === DEFAULT_PITCH_SCALE &&
+    tuning.intonationScale === DEFAULT_INTONATION_SCALE
+  );
+}
+
+export function sanitizeVoiceTuningMap(raw: unknown): Record<string, VoicevoxVoiceTuning> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, VoicevoxVoiceTuning> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const trimmedKey = key.trim();
+    if (!trimmedKey) continue;
+    const sanitized = sanitizeVoiceTuning(value);
+    if (!isDefaultVoiceTuning(sanitized)) {
+      out[trimmedKey] = sanitized;
+    }
+  }
+  return out;
+}
+
+export function getStoredVoiceTuningMap(): Record<string, VoicevoxVoiceTuning> {
+  if (typeof localStorage === "undefined") return {};
+  const raw = localStorage.getItem(STORAGE_KEY_VOICEVOX_TUNING);
+  if (!raw) return {};
+  try {
+    return sanitizeVoiceTuningMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function getStoredVoiceTuning(voiceId?: string | null): VoicevoxVoiceTuning {
+  const key = voiceId?.trim();
+  if (!key) return { ...DEFAULT_VOICE_TUNING };
+  const map = getStoredVoiceTuningMap();
+  return map[key] ? { ...map[key] } : { ...DEFAULT_VOICE_TUNING };
+}
+
+function writeVoiceTuningMap(map: Record<string, VoicevoxVoiceTuning>): void {
+  if (typeof localStorage === "undefined") return;
+  if (Object.keys(map).length === 0) {
+    localStorage.removeItem(STORAGE_KEY_VOICEVOX_TUNING);
+  } else {
+    localStorage.setItem(STORAGE_KEY_VOICEVOX_TUNING, JSON.stringify(map));
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("tts-voice-tuning-changed"));
+  }
+}
+
+export function setStoredVoiceTuning(
+  voiceId: string,
+  tuning: Partial<VoicevoxVoiceTuning>
+): VoicevoxVoiceTuning {
+  const key = voiceId.trim();
+  if (!key) return { ...DEFAULT_VOICE_TUNING };
+  const current = getStoredVoiceTuning(key);
+  const next: VoicevoxVoiceTuning = {
+    pitchScale:
+      tuning.pitchScale !== undefined ? clampPitchScale(tuning.pitchScale) : current.pitchScale,
+    intonationScale:
+      tuning.intonationScale !== undefined
+        ? clampIntonationScale(tuning.intonationScale)
+        : current.intonationScale,
+  };
+  const map = getStoredVoiceTuningMap();
+  if (isDefaultVoiceTuning(next)) {
+    delete map[key];
+  } else {
+    map[key] = next;
+  }
+  writeVoiceTuningMap(map);
+  return next;
+}
+
+export function resetStoredVoiceTuning(voiceId: string): void {
+  const key = voiceId.trim();
+  if (!key) return;
+  const map = getStoredVoiceTuningMap();
+  if (key in map) {
+    delete map[key];
+    writeVoiceTuningMap(map);
+  }
+}
+
+export function replaceStoredVoiceTuningMap(raw: unknown): Record<string, VoicevoxVoiceTuning> {
+  const sanitized = sanitizeVoiceTuningMap(raw);
+  writeVoiceTuningMap(sanitized);
+  return sanitized;
+}
+
+export function clearStoredVoiceTuningMap(): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.removeItem(STORAGE_KEY_VOICEVOX_TUNING);
+}
 
 export const DEFAULT_VOICEVOX_SPEAKER_NAME = "琴詠ニア";
 export const DEFAULT_VOICEVOX_STYLE_NAME = "ノーマル";
@@ -519,6 +672,23 @@ export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker
   const engine = getEngine();
   const voiceId = options?.voiceId ?? getStoredVoiceId() ?? undefined;
   const speechRate = clampSpeechRate(options?.speechRate ?? getStoredSpeechRate());
+  const useVoiceTuning = options?.useVoiceTuning !== false;
+  const storedTuning =
+    engine.type === "voicevox" && useVoiceTuning
+      ? getStoredVoiceTuning(voiceId)
+      : DEFAULT_VOICE_TUNING;
+  const pitchScale =
+    engine.type === "voicevox" && useVoiceTuning
+      ? options?.pitchScale !== undefined
+        ? clampPitchScale(options.pitchScale)
+        : storedTuning.pitchScale
+      : DEFAULT_PITCH_SCALE;
+  const intonationScale =
+    engine.type === "voicevox" && useVoiceTuning
+      ? options?.intonationScale !== undefined
+        ? clampIntonationScale(options.intonationScale)
+        : storedTuning.intonationScale
+      : DEFAULT_INTONATION_SCALE;
   const maxConcurrency = Math.max(
     1,
     Math.floor(options?.maxConcurrency ?? getDefaultSynthesisConcurrency(engine.type))
@@ -614,6 +784,8 @@ export function createStreamingSpeaker(options?: SpeakOptions): StreamingSpeaker
       engine
         .synthesize(item.text, voiceId, {
           speechRate,
+          pitchScale,
+          intonationScale,
           signal: controller.signal,
         })
         .then((audio) => {
