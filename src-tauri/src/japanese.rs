@@ -970,9 +970,10 @@ impl KanjiumPitchIndex {
         for tok in analysis.tokens {
             let is_non_content_pos = matches!(
                 tok.pos.as_str(),
-                "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞"
+                "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞" | "接頭詞"
             );
-            let accents = if tok.is_japanese && !is_non_content_pos {
+            let is_uninflected_exact_match = tok.surface == tok.base_form;
+            let accents = if tok.is_japanese && !is_non_content_pos && is_uninflected_exact_match {
                 let reading_hira = tok
                     .reading
                     .as_deref()
@@ -980,17 +981,11 @@ impl KanjiumPitchIndex {
                     .filter(|r| !r.is_empty())
                     .unwrap_or_else(|| katakana_to_hiragana(&tok.surface));
 
-                // Match exact surface+reading first. For conjugated stems where
-                // surface != base_form (e.g. `食べ` from `食べる`), do NOT apply the
-                // dictionary-form accent onto the truncated stem.
-                let exact = self.lookup(&tok.surface, &reading_hira);
-                if !exact.is_empty() {
-                    exact
-                } else if tok.surface == tok.base_form {
-                    self.lookup(&tok.base_form, &reading_hira)
-                } else {
-                    Vec::new()
-                }
+                // Only match exact uninflected forms (`surface == base_form`) and skip
+                // prefixes (`接頭詞`) so truncated stems like `い` (from `いる`), `し`
+                // (from `する`), `食べ` (from `食べる`), or prefix `お` never inherit
+                // unrelated dictionary/1-mora kana-only pitch entries.
+                self.lookup(&tok.surface, &reading_hira)
             } else {
                 Vec::new()
             };
@@ -1546,5 +1541,130 @@ mod tests {
             "Truncated conjugated stem should not get dictionary-form pitch: {:?}",
             tabe_stem.accents
         );
+    }
+
+    #[test]
+    fn sentence_pitch_blocks_false_positive_stems_and_prefixes_and_reports_coverage() {
+        let pitch = KanjiumPitchIndex::load_from_gz_path(&bundled_kanjium_path())
+            .expect("load kanjium");
+
+        // Verify minimal pairs remain exact when uninflected
+        let hashi_ga_bridge = pitch.annotate_sentence("橋がある。").expect("bridge");
+        assert_eq!(
+            hashi_ga_bridge.iter().find(|t| t.surface == "橋").unwrap().accents,
+            vec![2]
+        );
+        let hashi_ga_chopsticks = pitch.annotate_sentence("箸がある。").expect("chopsticks");
+        assert_eq!(
+            hashi_ga_chopsticks.iter().find(|t| t.surface == "箸").unwrap().accents,
+            vec![1]
+        );
+        let hashi_ga_edge = pitch.annotate_sentence("端がある。").expect("edge");
+        assert_eq!(
+            hashi_ga_edge.iter().find(|t| t.surface == "端").unwrap().accents,
+            vec![0]
+        );
+
+        let eight_sentences = [
+            "今日はいい天気ですね。",
+            "昨日、友達と映画を見ました。",
+            "私の趣味は漫画を読むことです。",
+            "今、ベトナムにいます。",
+            "アイスコーヒーをひとつください。",
+            "すみません、もう一度お願いします。",
+            "橋の近くのレストランで食べました。",
+            "毎日日本語を勉強しています。",
+        ];
+
+        let twelve_extra_sentences = [
+            "朝ごはんはパンとコーヒーでした。",
+            "次の電車は何時に来ますか。",
+            "図書館で新しい本を借りました。",
+            "来週、家族と京都へ旅行に行きます。",
+            "この問題は少し難しいですね。",
+            "駅の前で友達と待ち合わせます。",
+            "夜は静かな部屋で音楽を聞きます。",
+            "雨が降っていますから傘を持ってください。",
+            "仕事の後でスーパーで野菜を買います。",
+            "日本の料理はとても美味しいと思います。",
+            "写真を撮ってもいいですか。",
+            "明日、病院へ行く予定です。",
+        ];
+
+        let measure = |label: &str, sentences: &[&str]| -> (usize, usize, usize, usize) {
+            let mut content_total = 0usize;
+            let mut content_shown = 0usize;
+            let mut content_incl_prefix_total = 0usize;
+            let mut conjugated_skipped = 0usize;
+
+            println!("\n=== COVERAGE: {label} ===");
+            for sent in sentences {
+                let toks = pitch.annotate_sentence(sent).expect("annotate");
+                println!("SENT: {sent}");
+                for t in &toks {
+                    let is_func = matches!(
+                        t.pos.as_str(),
+                        "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞"
+                    );
+                    let is_prefix = t.pos == "接頭詞";
+                    let is_content = t.is_japanese && !is_func && !is_prefix;
+                    let is_content_incl_prefix = t.is_japanese && !is_func;
+                    if is_content_incl_prefix {
+                        content_incl_prefix_total += 1;
+                    }
+                    if is_content {
+                        content_total += 1;
+                        if !t.accents.is_empty() {
+                            content_shown += 1;
+                        } else if t.surface != t.base_form {
+                            conjugated_skipped += 1;
+                        }
+                    }
+                    if !is_func {
+                        let status = if t.accents.is_empty() {
+                            "SKIP".to_string()
+                        } else {
+                            format!("SHOW {:?}", t.accents)
+                        };
+                        println!(
+                            "  ({} | base={} | pos={}) -> {}",
+                            t.surface, t.base_form, t.pos, status
+                        );
+                    }
+                }
+            }
+            println!(
+                "SUMMARY [{label}]: shown={content_shown}/{content_total} ({:.1}% excl. 接頭詞), {content_shown}/{content_incl_prefix_total} ({:.1}% incl. 接頭詞), conjugated_skipped={conjugated_skipped}/{content_total} ({:.1}%)",
+                100.0 * content_shown as f32 / content_total.max(1) as f32,
+                100.0 * content_shown as f32 / content_incl_prefix_total.max(1) as f32,
+                100.0 * conjugated_skipped as f32 / content_total.max(1) as f32,
+            );
+            (content_shown, content_total, content_incl_prefix_total, conjugated_skipped)
+        };
+
+        let (s8, t8, tp8, c8) = measure("8 core sentences", &eight_sentences);
+        let (s12, t12, tp12, c12) = measure("12 extra sentences", &twelve_extra_sentences);
+        let st = s8 + s12;
+        let tt = t8 + t12;
+        let tpt = tp8 + tp12;
+        let ct = c8 + c12;
+        println!(
+            "\nSUMMARY [ALL 20]: shown={st}/{tt} ({:.1}% excl. 接頭詞), {st}/{tpt} ({:.1}% incl. 接頭詞), conjugated_skipped={ct}/{tt} ({:.1}%)",
+            100.0 * st as f32 / tt.max(1) as f32,
+            100.0 * st as f32 / tpt.max(1) as f32,
+            100.0 * ct as f32 / tt.max(1) as f32,
+        );
+
+        // Assert zero false-positive 1-mora stems (`い`, `し`) or prefix (`お`) in key sentences.
+        let beto = pitch.annotate_sentence("今、ベトナムにいます。").unwrap();
+        assert!(beto.iter().filter(|t| t.surface == "い").all(|t| t.accents.is_empty()));
+
+        let onegai = pitch.annotate_sentence("すみません、もう一度お願いします。").unwrap();
+        assert!(onegai.iter().filter(|t| t.surface == "お").all(|t| t.accents.is_empty()));
+        assert!(onegai.iter().filter(|t| t.surface == "し").all(|t| t.accents.is_empty()));
+
+        let study = pitch.annotate_sentence("毎日日本語を勉強しています。").unwrap();
+        assert!(study.iter().filter(|t| t.surface == "し").all(|t| t.accents.is_empty()));
+        assert!(study.iter().filter(|t| t.surface == "い").all(|t| t.accents.is_empty()));
     }
 }
