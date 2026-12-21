@@ -963,41 +963,112 @@ impl KanjiumPitchIndex {
         entry.pitch_accents = results;
     }
 
+    fn token_reading_hira(tok: &JapaneseToken) -> String {
+        tok.reading
+            .as_deref()
+            .map(katakana_to_hiragana)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| katakana_to_hiragana(&tok.surface))
+    }
+
+    fn is_non_content_pos(tok: &JapaneseToken) -> bool {
+        matches!(
+            tok.pos.as_str(),
+            "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞" | "接頭詞"
+        ) || matches!(tok.pos_detail.as_str(), "非自立" | "接尾")
+    }
+
+    fn is_compound_part(tok: &JapaneseToken) -> bool {
+        tok.is_japanese
+            && tok.surface == tok.base_form
+            && matches!(tok.pos.as_str(), "名詞" | "接頭詞")
+    }
+
     pub fn annotate_sentence(&self, text: &str) -> Result<Vec<SentencePitchToken>, String> {
         let analysis = analyze_japanese(text)?;
-        let mut tokens = Vec::with_capacity(analysis.tokens.len());
+        let raw_tokens = analysis.tokens;
+        let mut tokens = Vec::with_capacity(raw_tokens.len());
 
-        for tok in analysis.tokens {
-            let is_non_content_pos = matches!(
-                tok.pos.as_str(),
-                "記号" | "補助記号" | "助詞" | "助動詞" | "接続詞" | "接頭詞"
-            );
+        let mut i = 0;
+        while i < raw_tokens.len() {
+            // 1. Greedy longest-match compound lookup in Kanjium (2..=4 adjacent
+            //    uninflected 名詞/接頭詞 tokens), requiring exact surface + reading match.
+            //    This merges splits such as アイス+コーヒー, 朝+ごはん, 何+時, and お+電話
+            //    without hardcoding individual words.
+            if Self::is_compound_part(&raw_tokens[i]) {
+                let max_span = (raw_tokens.len() - i).min(4);
+                let mut matched_span: Option<(usize, String, String, Vec<u8>)> = None;
+
+                for span in (2..=max_span).rev() {
+                    let slice = &raw_tokens[i..i + span];
+                    if !slice.iter().all(Self::is_compound_part) {
+                        continue;
+                    }
+                    if slice[0].pos_detail == "接尾" || slice[span - 1].pos == "接頭詞" {
+                        continue;
+                    }
+                    let mut merged_surface = String::new();
+                    let mut merged_reading = String::new();
+                    for tok in slice {
+                        merged_surface.push_str(&tok.surface);
+                        merged_reading.push_str(&Self::token_reading_hira(tok));
+                    }
+                    let accents = self.lookup(&merged_surface, &merged_reading);
+                    if !accents.is_empty() {
+                        matched_span = Some((span, merged_surface, merged_reading, accents));
+                        break;
+                    }
+                }
+
+                if let Some((span, merged_surface, merged_reading, accents)) = matched_span {
+                    let last = &raw_tokens[i + span - 1];
+                    tokens.push(SentencePitchToken {
+                        surface: merged_surface.clone(),
+                        base_form: merged_surface,
+                        reading: Some(merged_reading),
+                        pos: last.pos.clone(),
+                        is_japanese: true,
+                        accents,
+                    });
+                    i += span;
+                    continue;
+                }
+            }
+
+            // 2. Unmerged single token: skip non-content POS (including 接頭詞),
+            //    dependent forms (非自立, e.g. 後 in 仕事の後で where IPADIC reads のち),
+            //    standalone suffixes (接尾), and conjugated/inflected forms.
+            //    Also skip a 名詞 immediately following an unmerged 接頭詞 (e.g. お+水)
+            //    and a 数 token immediately before an unmerged 接尾 counter so bare
+            //    fragments never masquerade as compound pitch accents.
+            let tok = &raw_tokens[i];
+            let preceded_by_unmerged_prefix =
+                i > 0 && raw_tokens[i - 1].pos == "接頭詞" && tok.pos == "名詞";
+            let followed_by_unmerged_suffix = i + 1 < raw_tokens.len()
+                && raw_tokens[i + 1].pos_detail == "接尾"
+                && tok.pos_detail == "数";
             let is_uninflected_exact_match = tok.surface == tok.base_form;
-            let accents = if tok.is_japanese && !is_non_content_pos && is_uninflected_exact_match {
-                let reading_hira = tok
-                    .reading
-                    .as_deref()
-                    .map(katakana_to_hiragana)
-                    .filter(|r| !r.is_empty())
-                    .unwrap_or_else(|| katakana_to_hiragana(&tok.surface));
-
-                // Only match exact uninflected forms (`surface == base_form`) and skip
-                // prefixes (`接頭詞`) so truncated stems like `い` (from `いる`), `し`
-                // (from `する`), `食べ` (from `食べる`), or prefix `お` never inherit
-                // unrelated dictionary/1-mora kana-only pitch entries.
+            let accents = if tok.is_japanese
+                && !Self::is_non_content_pos(tok)
+                && !preceded_by_unmerged_prefix
+                && !followed_by_unmerged_suffix
+                && is_uninflected_exact_match
+            {
+                let reading_hira = Self::token_reading_hira(tok);
                 self.lookup(&tok.surface, &reading_hira)
             } else {
                 Vec::new()
             };
 
             tokens.push(SentencePitchToken {
-                surface: tok.surface,
-                base_form: tok.base_form,
-                reading: tok.reading,
-                pos: tok.pos,
+                surface: tok.surface.clone(),
+                base_form: tok.base_form.clone(),
+                reading: tok.reading.clone(),
+                pos: tok.pos.clone(),
                 is_japanese: tok.is_japanese,
                 accents,
             });
+            i += 1;
         }
 
         Ok(tokens)
@@ -1718,7 +1789,33 @@ mod tests {
                 }
             }
         }
-        assert_eq!(idx, 58);
+        assert_eq!(idx, 55);
+
+        // FIX-PITCH-2 assertions: compounds merged from Kanjium with matching readings
+        let ice = pitch.annotate_sentence("アイスコーヒーをひとつください。").unwrap();
+        let ice_tok = ice.iter().find(|t| t.surface == "アイスコーヒー").expect("アイスコーヒー merged");
+        assert_eq!(ice_tok.reading.as_deref(), Some("あいすこーひー"));
+        assert_eq!(ice_tok.accents, vec![6, 4]);
+
+        let breakfast = pitch.annotate_sentence("朝ごはんはパンとコーヒーでした。").unwrap();
+        let bf_tok = breakfast.iter().find(|t| t.surface == "朝ごはん").expect("朝ごはん merged");
+        assert_eq!(bf_tok.reading.as_deref(), Some("あさごはん"));
+        assert_eq!(bf_tok.accents, vec![3]);
+
+        let nanji = pitch.annotate_sentence("次の電車は何時に来ますか。").unwrap();
+        let nj_tok = nanji.iter().find(|t| t.surface == "何時").expect("何時 merged");
+        assert_eq!(nj_tok.reading.as_deref(), Some("なんじ"));
+        assert_eq!(nj_tok.accents, vec![1]);
+
+        // 毎日日本語 must NOT lose 毎日 or 日本語
+        let daily_jp = pitch.annotate_sentence("毎日日本語を勉強しています。").unwrap();
+        assert_eq!(daily_jp.iter().find(|t| t.surface == "毎日").unwrap().accents, vec![1]);
+        assert_eq!(daily_jp.iter().find(|t| t.surface == "日本語").unwrap().accents, vec![0]);
+
+        // 仕事の後で must hide 後 (非自立 / misleading のち reading)
+        let after_work = pitch.annotate_sentence("仕事の後でスーパーで野菜を買います。").unwrap();
+        let ato_tok = after_work.iter().find(|t| t.surface == "後").expect("後 token present");
+        assert!(ato_tok.accents.is_empty(), "expected 後 to be hidden, got {:?}", ato_tok.accents);
 
         let o_prefix_sentences = [
             "お水をください。",
@@ -1769,5 +1866,12 @@ mod tests {
             split_o_prefix_count >= 3,
             "expected multiple real sentences where IPADIC splits お as 接頭詞, got {split_o_prefix_count}"
         );
+        // お電話 IS in Kanjium (おでんわ [2]) so it merges cleanly; unmerged お+名詞 hides bare noun.
+        let odenwa = pitch.annotate_sentence("お電話ありがとうございます。").unwrap();
+        let odenwa_tok = odenwa.iter().find(|t| t.surface == "お電話").expect("お電話 merged");
+        assert_eq!(odenwa_tok.reading.as_deref(), Some("おでんわ"));
+        assert_eq!(odenwa_tok.accents, vec![2]);
+        let omizu = pitch.annotate_sentence("お水をください。").unwrap();
+        assert!(omizu.iter().find(|t| t.surface == "水").unwrap().accents.is_empty());
     }
 }
