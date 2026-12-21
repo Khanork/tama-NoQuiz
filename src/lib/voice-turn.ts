@@ -61,8 +61,10 @@ export function combineTranscriptParts(parts: string[]): string {
 
 export function shouldReviewTranscript(
   mode: VoiceTranscriptReviewMode,
-  confidence?: AsrConfidence
+  confidence?: AsrConfidence,
+  accentPracticeEnabled = false
 ): boolean {
+  if (accentPracticeEnabled) return true;
   if (mode === "always") return true;
   if (mode === "low-confidence") {
     return Boolean(confidence?.lowConfidence);

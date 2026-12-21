@@ -8,6 +8,7 @@ import {
   combineTranscriptParts,
   isPushToTalkDisabled,
   nextConsecutiveClippingCount,
+  shouldReviewTranscript,
 } from "@/lib/voice-turn";
 
 describe("useVoiceTurnController helpers", () => {
@@ -123,5 +124,33 @@ describe("useVoiceTurnController helpers", () => {
     // Clean turn resets the streak
     streak = nextConsecutiveClippingCount(streak, false);
     expect(streak).toBe(0);
+  });
+
+  it("always opens transcript review when accent practice is enabled without changing mode behavior", () => {
+    const confident = {
+      avgLogprob: -0.1,
+      minTokenProb: 0.9,
+      noSpeechProb: 0.05,
+      lowConfidence: false,
+      lowConfidenceSpans: [],
+    };
+    const uncertain = { ...confident, lowConfidence: true };
+
+    // Default (accent practice OFF) preserves existing review mode rules
+    expect(shouldReviewTranscript("off", confident)).toBe(false);
+    expect(shouldReviewTranscript("off", uncertain)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", confident)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", uncertain)).toBe(true);
+    expect(shouldReviewTranscript("always", confident)).toBe(true);
+
+    // Accent practice ON forces review for every spoken turn
+    expect(shouldReviewTranscript("off", confident, true)).toBe(true);
+    expect(shouldReviewTranscript("off", undefined, true)).toBe(true);
+    expect(shouldReviewTranscript("low-confidence", confident, true)).toBe(true);
+    expect(shouldReviewTranscript("always", confident, true)).toBe(true);
+
+    // Turning it back OFF restores the original mode behavior
+    expect(shouldReviewTranscript("off", confident, false)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", confident, false)).toBe(false);
   });
 });

@@ -71,8 +71,10 @@ import {
 } from "@/services/whisper-local";
 import {
   clearStoredAudioInputDevice,
+  getConversationAccentPractice,
   getStoredAudioInputDevice,
   getVoiceInputMode,
+  setConversationAccentPractice,
   setSelectedAudioInputDevice,
   setVoiceInputMode,
 } from "@/services/voice-input";
@@ -373,6 +375,8 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
       value.voiceInputMode === "push-to-talk") &&
+    (value.conversationAccentPractice === undefined ||
+      typeof value.conversationAccentPractice === "boolean") &&
     (value.audioInputDevice === undefined ||
       value.audioInputDevice === null ||
       isString(value.audioInputDevice))
@@ -484,6 +488,7 @@ export function getAccountPreferences(): AccountPreferences {
     whisperModel: getStoredWhisperModelId(),
     whisperCpuThreads: getStoredWhisperCpuThreads(),
     voiceInputMode: getVoiceInputMode(),
+    conversationAccentPractice: getConversationAccentPractice(),
     audioInputDevice: getStoredAudioInputDevice(),
   };
 }
@@ -538,6 +543,9 @@ export async function applyAccountPreferences(preferences: AccountPreferences): 
 
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
+  }
+  if (preferences.conversationAccentPractice !== undefined) {
+    setConversationAccentPractice(preferences.conversationAccentPractice);
   }
 
   const backendTasks: Promise<unknown>[] = [];

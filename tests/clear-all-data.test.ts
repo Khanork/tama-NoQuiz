@@ -28,6 +28,7 @@ describe("clearAdditionalLocalStorageKeys", () => {
       "tama_voicevox_speaker_id",
       "tama_feedback_language",
       "tama_voice_transcript_review",
+      "tama_conversation_accent_practice",
     ];
 
     for (const key of expectedKeys) {

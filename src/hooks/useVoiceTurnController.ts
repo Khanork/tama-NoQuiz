@@ -22,6 +22,7 @@ import {
 } from "@/services/tts";
 import { getTranscriptionEngine } from "@/services/transcription";
 import {
+  getConversationAccentPractice,
   getVoiceTranscriptReviewMode,
   type VoiceInputMode,
   type VoiceTranscriptReviewMode,
@@ -66,6 +67,7 @@ export interface UseVoiceTurnControllerOptions {
   active: boolean;
   voiceInputMode: VoiceInputMode;
   voiceTranscriptReviewMode?: VoiceTranscriptReviewMode;
+  conversationAccentPractice?: boolean;
   ttsAvailable: boolean;
   /** Optional contextual Japanese prompt passed to Whisper to bias domain vocabulary. */
   initialPrompt?: string;
@@ -92,6 +94,7 @@ export function useVoiceTurnController({
   active,
   voiceInputMode,
   voiceTranscriptReviewMode,
+  conversationAccentPractice,
   ttsAvailable,
   initialPrompt,
   onSubmitTurn,
@@ -107,6 +110,9 @@ export function useVoiceTurnController({
   const ttsAvailableRef = useRef(ttsAvailable);
   const reviewModeRef = useRef<VoiceTranscriptReviewMode>(
     voiceTranscriptReviewMode ?? getVoiceTranscriptReviewMode()
+  );
+  const accentPracticeRef = useRef<boolean>(
+    conversationAccentPractice ?? getConversationAccentPractice()
   );
   const onSubmitTurnRef = useRef(onSubmitTurn);
   const onErrorRef = useRef(onError);
@@ -141,6 +147,11 @@ export function useVoiceTurnController({
   useEffect(() => {
     reviewModeRef.current = voiceTranscriptReviewMode ?? getVoiceTranscriptReviewMode();
   }, [voiceTranscriptReviewMode]);
+
+  useEffect(() => {
+    accentPracticeRef.current =
+      conversationAccentPractice ?? getConversationAccentPractice();
+  }, [conversationAccentPractice]);
 
   useEffect(() => {
     onSubmitTurnRef.current = onSubmitTurn;
@@ -361,7 +372,13 @@ export function useVoiceTurnController({
       return;
     }
 
-    if (shouldReviewTranscript(reviewModeRef.current, confidence)) {
+    if (
+      shouldReviewTranscript(
+        reviewModeRef.current,
+        confidence,
+        accentPracticeRef.current
+      )
+    ) {
       pauseVADRef.current();
       setAmplitude(0);
       setPendingReviewSync({ rawTranscript: transcript, confidence });

@@ -8,6 +8,10 @@ import {
   validateAccountBundle,
 } from "@/services/account";
 import { getStoredVoiceTuning, setStoredVoiceTuning } from "@/services/tts";
+import {
+  getConversationAccentPractice,
+  setConversationAccentPractice,
+} from "@/services/voice-input";
 import { formatSenseiMessageForModel } from "@/services/sensei";
 import { installMockBrowserStorage } from "./helpers/browser-env";
 
@@ -108,6 +112,37 @@ describe("account.ts", () => {
     expect(validated.preferences.whisperCpuThreads).toBeUndefined();
     expect(validated.preferences.voicevoxCpuThreads).toBeUndefined();
     expect(validated.preferences.voicevoxVoiceTuning).toBeUndefined();
+    expect(validated.preferences.conversationAccentPractice).toBeUndefined();
+  });
+
+  it("round-trips conversationAccentPractice and preserves existing value on legacy backups", async () => {
+    installMockBrowserStorage();
+    localStorage.setItem("tama_app_locale", "en");
+
+    // Default OFF
+    expect(getConversationAccentPractice()).toBe(false);
+    expect(getAccountPreferences().conversationAccentPractice).toBe(false);
+
+    // Turn ON and round-trip through validate + apply
+    setConversationAccentPractice(true);
+    const prefsOn = getAccountPreferences();
+    expect(prefsOn.conversationAccentPractice).toBe(true);
+
+    const modern = makeLegacyBackupObject();
+    Object.assign(modern.preferences, { conversationAccentPractice: true });
+    const validatedModern = validateAccountBundle(modern);
+    expect(validatedModern.preferences.conversationAccentPractice).toBe(true);
+
+    setConversationAccentPractice(false);
+    await applyAccountPreferences(validatedModern.preferences);
+    expect(getConversationAccentPractice()).toBe(true);
+
+    // Legacy backup omitting field validates cleanly and does not overwrite current value
+    const legacy = makeLegacyBackupObject();
+    const validatedLegacy = validateAccountBundle(legacy);
+    expect(validatedLegacy.preferences.conversationAccentPractice).toBeUndefined();
+    await applyAccountPreferences(validatedLegacy.preferences);
+    expect(getConversationAccentPractice()).toBe(true);
   });
 
   it("round-trips voicevoxVoiceTuning in backups and clamps dirty restore values", async () => {

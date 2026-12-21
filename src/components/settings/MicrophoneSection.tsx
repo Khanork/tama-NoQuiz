@@ -13,10 +13,12 @@ import {
   type MicLevelHealth,
 } from "@/lib/mic-level";
 import {
+  getConversationAccentPractice,
   getSelectedAudioInputDevice,
   getStoredAudioInputDevice,
   getVoiceTranscriptReviewMode,
   listAudioInputDevices,
+  setConversationAccentPractice,
   setSelectedAudioInputDevice,
   setVoiceTranscriptReviewMode,
   startMicMonitor,
@@ -42,6 +44,9 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
   );
   const [reviewMode, setReviewMode] = useState<VoiceTranscriptReviewMode>(() =>
     getVoiceTranscriptReviewMode()
+  );
+  const [accentPractice, setAccentPractice] = useState<boolean>(() =>
+    getConversationAccentPractice()
   );
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -92,9 +97,12 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
   }, [refreshDevices]);
 
   useEffect(() => {
-    const syncReviewMode = () => setReviewMode(getVoiceTranscriptReviewMode());
-    window.addEventListener("tama-config-changed", syncReviewMode);
-    return () => window.removeEventListener("tama-config-changed", syncReviewMode);
+    const syncReviewPrefs = () => {
+      setReviewMode(getVoiceTranscriptReviewMode());
+      setAccentPractice(getConversationAccentPractice());
+    };
+    window.addEventListener("tama-config-changed", syncReviewPrefs);
+    return () => window.removeEventListener("tama-config-changed", syncReviewPrefs);
   }, []);
 
   const stopTest = useCallback(async () => {
@@ -439,6 +447,35 @@ export function MicrophoneSection({ onStatusMessage }: MicrophoneSectionProps) {
               <option value="off">{t("voiceReview.modeOff")}</option>
             </select>
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-foreground/80" />
+          </div>
+        </div>
+      </div>
+
+      <div className="border-t pt-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 flex-1 space-y-1">
+            <label
+              htmlFor="conversation-accent-practice-toggle"
+              className="text-sm font-medium cursor-pointer"
+            >
+              {t("voiceReview.accentPracticeTitle")}
+            </label>
+            <p className="text-sm text-muted-foreground">
+              {t("voiceReview.accentPracticeDescription")}
+            </p>
+          </div>
+          <div className="flex h-9 items-center justify-start lg:justify-end">
+            <input
+              type="checkbox"
+              id="conversation-accent-practice-toggle"
+              checked={accentPractice}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setConversationAccentPractice(next);
+                setAccentPractice(next);
+              }}
+              className="border-input h-4 w-4 rounded"
+            />
           </div>
         </div>
       </div>

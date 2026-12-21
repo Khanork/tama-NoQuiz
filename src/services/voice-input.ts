@@ -23,6 +23,7 @@ export interface MicLevelPayload {
 const VOICE_INPUT_MODE_KEY = "tama_voice_input_mode";
 const AUDIO_INPUT_DEVICE_KEY = "tama_audio_input_device";
 const VOICE_TRANSCRIPT_REVIEW_KEY = "tama_voice_transcript_review";
+export const CONVERSATION_ACCENT_PRACTICE_KEY = "tama_conversation_accent_practice";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -58,6 +59,19 @@ export function cycleVoiceTranscriptReviewMode(
   if (current === "low-confidence") return "always";
   if (current === "always") return "off";
   return "low-confidence";
+}
+
+export function getConversationAccentPractice(): boolean {
+  return localStorage.getItem(CONVERSATION_ACCENT_PRACTICE_KEY) === "1";
+}
+
+export function setConversationAccentPractice(enabled: boolean): void {
+  if (enabled) {
+    localStorage.setItem(CONVERSATION_ACCENT_PRACTICE_KEY, "1");
+  } else {
+    localStorage.removeItem(CONVERSATION_ACCENT_PRACTICE_KEY);
+  }
+  window.dispatchEvent(new Event("tama-config-changed"));
 }
 
 export function getStoredAudioInputDevice(): string | null {

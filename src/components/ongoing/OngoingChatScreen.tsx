@@ -39,6 +39,7 @@ import {
 import { getTranscriptionEngine } from "@/services/transcription";
 import {
   cycleVoiceTranscriptReviewMode,
+  getConversationAccentPractice,
   getVoiceInputMode,
   getVoiceTranscriptReviewMode,
   setVoiceTranscriptReviewMode,
@@ -74,6 +75,9 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   const [voiceTranscriptReviewMode, setReviewModeState] = useState<VoiceTranscriptReviewMode>(
     getVoiceTranscriptReviewMode
   );
+  const [conversationAccentPractice, setConversationAccentPracticeState] = useState<boolean>(
+    getConversationAccentPractice
+  );
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [draftMessage, setDraftMessage] = useState("");
 
@@ -107,9 +111,12 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
   }, []);
 
   useEffect(() => {
-    const syncReviewMode = () => setReviewModeState(getVoiceTranscriptReviewMode());
-    window.addEventListener("tama-config-changed", syncReviewMode);
-    return () => window.removeEventListener("tama-config-changed", syncReviewMode);
+    const syncReviewPrefs = () => {
+      setReviewModeState(getVoiceTranscriptReviewMode());
+      setConversationAccentPracticeState(getConversationAccentPractice());
+    };
+    window.addEventListener("tama-config-changed", syncReviewPrefs);
+    return () => window.removeEventListener("tama-config-changed", syncReviewPrefs);
   }, []);
 
   useEffect(() => {
@@ -372,6 +379,7 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     active: inputMode === "voice",
     voiceInputMode,
     voiceTranscriptReviewMode,
+    conversationAccentPractice,
     ttsAvailable,
     initialPrompt: whisperInitialPrompt,
     onSubmitTurn: handleVoiceSubmitTurn,
@@ -533,6 +541,8 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
           <VoiceTranscriptReviewBar
             rawTranscript={pendingReview.rawTranscript}
             confidence={pendingReview.confidence}
+            showAccentPractice={conversationAccentPractice}
+            ttsAvailable={ttsAvailable}
             onConfirm={confirmReview}
             onReRecord={reRecordReview}
             onCancel={cancelReview}

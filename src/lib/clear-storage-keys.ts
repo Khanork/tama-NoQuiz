@@ -19,6 +19,7 @@ export const CLEAR_ALL_LOCAL_STORAGE_KEYS = [
   "tama_voicevox_speaker_id",
   "tama_feedback_language",
   "tama_voice_transcript_review",
+  "tama_conversation_accent_practice",
 ] as const;
 
 export type ClearableLocalStorageKey = (typeof CLEAR_ALL_LOCAL_STORAGE_KEYS)[number];

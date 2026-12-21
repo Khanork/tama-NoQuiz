@@ -290,6 +290,7 @@ export interface AccountPreferences {
   voiceInputMode?: "automatic" | "push-to-talk";
   audioInputDevice?: string | null;
   voiceTranscriptReview?: VoiceTranscriptReviewMode;
+  conversationAccentPractice?: boolean;
   feedbackLanguage?: FeedbackLanguage;
 }
 
