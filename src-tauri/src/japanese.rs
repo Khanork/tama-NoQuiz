@@ -1667,4 +1667,107 @@ mod tests {
         assert!(study.iter().filter(|t| t.surface == "し").all(|t| t.accents.is_empty()));
         assert!(study.iter().filter(|t| t.surface == "い").all(|t| t.accents.is_empty()));
     }
+
+    #[test]
+    fn sentence_pitch_dump_58_tokens_and_verify_o_prefix_split() {
+        let pitch = KanjiumPitchIndex::load_from_gz_path(&bundled_kanjium_path())
+            .expect("load kanjium");
+
+        let twenty_sentences = [
+            "今日はいい天気ですね。",
+            "昨日、友達と映画を見ました。",
+            "私の趣味は漫画を読むことです。",
+            "今、ベトナムにいます。",
+            "アイスコーヒーをひとつください。",
+            "すみません、もう一度お願いします。",
+            "橋の近くのレストランで食べました。",
+            "毎日日本語を勉強しています。",
+            "朝ごはんはパンとコーヒーでした。",
+            "次の電車は何時に来ますか。",
+            "図書館で新しい本を借りました。",
+            "来週、家族と京都へ旅行に行きます。",
+            "この問題は少し難しいですね。",
+            "駅の前で友達と待ち合わせます。",
+            "夜は静かな部屋で音楽を聞きます。",
+            "雨が降っていますから傘を持ってください。",
+            "仕事の後でスーパーで野菜を買います。",
+            "日本の料理はとても美味しいと思います。",
+            "写真を撮ってもいいですか。",
+            "明日、病院へ行く予定です。",
+        ];
+
+        println!("\n=== SHOWN TOKENS (20 sentences) ===");
+        let mut idx = 0usize;
+        for sent in &twenty_sentences {
+            let toks = pitch.annotate_sentence(sent).expect("annotate");
+            for t in &toks {
+                if t.is_japanese && !t.accents.is_empty() {
+                    idx += 1;
+                    let sentence_reading = t.reading.as_deref().unwrap_or("-");
+                    let diagram_reading = t
+                        .reading
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&t.surface);
+                    let ui_accents: Vec<u8> = t.accents.iter().copied().take(2).collect();
+                    println!(
+                        "{idx:02} | {sent} | {} | pos={} | sent_read={sentence_reading} | diag_read={diagram_reading} | kanjium={:?} | ui={ui_accents:?}",
+                        t.surface, t.pos, t.accents
+                    );
+                }
+            }
+        }
+        assert_eq!(idx, 58);
+
+        let o_prefix_sentences = [
+            "お水をください。",
+            "お茶を飲みます。",
+            "お名前は何ですか。",
+            "お仕事をしています。",
+            "お会計をお願いします。",
+            "お皿を洗います。",
+            "お時間をください。",
+            "お先に失礼します。",
+            "お電話ありがとうございます。",
+        ];
+
+        println!("\n=== O-PREFIX (接頭詞) REAL TOKENIZER CHECK ===");
+        let mut split_o_prefix_count = 0usize;
+        for sent in &o_prefix_sentences {
+            let toks = pitch.annotate_sentence(sent).expect("annotate");
+            println!("SENT: {sent}");
+            for t in &toks {
+                if t.surface == "お" && t.pos == "接頭詞" {
+                    split_o_prefix_count += 1;
+                    assert!(
+                        t.accents.is_empty(),
+                        "prefix お in '{sent}' unexpectedly got accents {:?}",
+                        t.accents
+                    );
+                }
+                let shown = if t.accents.is_empty() {
+                    "SKIP".to_string()
+                } else {
+                    format!(
+                        "SHOW read={} accents={:?}",
+                        t.reading.as_deref().unwrap_or(&t.surface),
+                        t.accents
+                    )
+                };
+                println!(
+                    "  ({} | base={} | pos={} | read={}) -> {shown}",
+                    t.surface,
+                    t.base_form,
+                    t.pos,
+                    t.reading.as_deref().unwrap_or("-")
+                );
+            }
+        }
+        println!("SPLIT お AS 接頭詞 COUNT: {split_o_prefix_count}");
+        assert!(
+            split_o_prefix_count >= 3,
+            "expected multiple real sentences where IPADIC splits お as 接頭詞, got {split_o_prefix_count}"
+        );
+    }
 }
