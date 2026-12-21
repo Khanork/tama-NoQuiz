@@ -8,10 +8,16 @@ export interface WhisperPromptInput {
 }
 
 const MAX_PROMPT_LENGTH = 200;
+const JAPANESE_KANA_OR_KANJI_RE =
+  /[\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF66-\uFF9F々]/;
 
 function cleanPart(raw?: string): string {
   if (!raw) return "";
   return raw.replace(/\s+/g, " ").trim();
+}
+
+function containsKanaOrKanji(text: string): boolean {
+  return JAPANESE_KANA_OR_KANJI_RE.test(text);
 }
 
 /**
@@ -28,7 +34,7 @@ export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | u
 
   const pushUnique = (text: string) => {
     const cleaned = cleanPart(text);
-    if (!cleaned || seen.has(cleaned)) return;
+    if (!cleaned || !containsKanaOrKanji(cleaned) || seen.has(cleaned)) return;
     seen.add(cleaned);
     sections.push(cleaned);
   };
@@ -52,7 +58,14 @@ export function buildWhisperInitialPrompt(input: WhisperPromptInput): string | u
   const seenTerms = new Set<string>();
   const addTerm = (term?: string) => {
     const cleaned = cleanPart(term);
-    if (!cleaned || seen.has(cleaned) || seenTerms.has(cleaned)) return;
+    if (
+      !cleaned ||
+      !containsKanaOrKanji(cleaned) ||
+      seen.has(cleaned) ||
+      seenTerms.has(cleaned)
+    ) {
+      return;
+    }
     seenTerms.add(cleaned);
     terms.push(cleaned);
   };

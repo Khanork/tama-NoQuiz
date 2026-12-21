@@ -33,4 +33,36 @@ describe("buildWhisperInitialPrompt", () => {
     expect(buildWhisperInitialPrompt({})).toBeUndefined();
     expect(buildWhisperInitialPrompt({ scenarioTitleJa: "   ", dueVocab: [] })).toBeUndefined();
   });
+
+  it("keeps only pieces containing kana or kanji and drops Latin-only names/hints", () => {
+    // Latin-only names -> no initial_prompt
+    expect(
+      buildWhisperInitialPrompt({
+        userName: "Khang",
+        personaName: "Tanaka-san",
+        scenarioTitleJa: "Cafe Order",
+        dueVocab: [{ word: "coffee" }],
+        focusPhrases: ["hello"],
+      })
+    ).toBeUndefined();
+
+    // Japanese-only names -> kept
+    expect(
+      buildWhisperInitialPrompt({
+        userName: "ガン",
+        personaName: "田中",
+      })
+    ).toBe("田中。ガン。");
+
+    // Mixed Latin and Japanese -> keeps only kana/kanji entries
+    expect(
+      buildWhisperInitialPrompt({
+        userName: "Khang",
+        personaName: "ゆき",
+        scenarioTitleJa: "Cafe Order",
+        dueVocab: [{ word: "coffee" }, { word: "紅茶" }],
+        focusPhrases: ["Khangさん", "お願いします"],
+      })
+    ).toBe("ゆき。紅茶、Khangさん、お願いします。");
+  });
 });
