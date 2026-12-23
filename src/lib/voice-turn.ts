@@ -59,15 +59,37 @@ export function combineTranscriptParts(parts: string[]): string {
     .trim();
 }
 
+const JAPANESE_KANA_OR_KANJI_RE =
+  /[\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF66-\uFF9F々]/;
+
+export function hasJapaneseKanaOrKanji(text: string): boolean {
+  return JAPANESE_KANA_OR_KANJI_RE.test(text);
+}
+
+/**
+ * Returns true when a non-empty Japanese voice transcript contains zero
+ * kana/kanji characters (e.g. pure Latin/Romaji output). Empty/whitespace
+ * transcripts return false so empty-turn handling stays unchanged.
+ */
+export function isMissingJapaneseScript(transcript?: string): boolean {
+  const trimmed = transcript?.trim() ?? "";
+  if (!trimmed) return false;
+  return !hasJapaneseKanaOrKanji(trimmed);
+}
+
 export function shouldReviewTranscript(
   mode: VoiceTranscriptReviewMode,
   confidence?: AsrConfidence,
-  accentPracticeEnabled = false
+  accentPracticeEnabled = false,
+  transcript?: string
 ): boolean {
+  if (transcript !== undefined && !transcript.trim()) {
+    return false;
+  }
   if (accentPracticeEnabled) return true;
   if (mode === "always") return true;
   if (mode === "low-confidence") {
-    return Boolean(confidence?.lowConfidence);
+    return Boolean(confidence?.lowConfidence) || isMissingJapaneseScript(transcript);
   }
   return false;
 }

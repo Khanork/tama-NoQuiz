@@ -6,6 +6,8 @@ import {
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
+  hasJapaneseKanaOrKanji,
+  isMissingJapaneseScript,
   isPushToTalkDisabled,
   nextConsecutiveClippingCount,
   shouldReviewTranscript,
@@ -152,5 +154,54 @@ describe("useVoiceTurnController helpers", () => {
     // Turning it back OFF restores the original mode behavior
     expect(shouldReviewTranscript("off", confident, false)).toBe(false);
     expect(shouldReviewTranscript("low-confidence", confident, false)).toBe(false);
+  });
+
+  it("treats non-empty transcripts without kana/kanji (Romaji) like low-confidence while preserving off and empty behavior", () => {
+    const confident = {
+      avgLogprob: -0.08,
+      minTokenProb: 0.92,
+      noSpeechProb: 0.03,
+      lowConfidence: false,
+      lowConfidenceSpans: [],
+    };
+
+    const romaji = "Hochimen Shii,Jouhoushushin,Dakku no Gakusei desu.";
+    const japanese = "ホーチミン市の情報通信大学の学生です。";
+    const mixed = "Khangです。ITを勉強しています。";
+    const empty = "   ";
+
+    expect(hasJapaneseKanaOrKanji(romaji)).toBe(false);
+    expect(hasJapaneseKanaOrKanji(japanese)).toBe(true);
+    expect(hasJapaneseKanaOrKanji(mixed)).toBe(true);
+    expect(isMissingJapaneseScript(romaji)).toBe(true);
+    expect(isMissingJapaneseScript(japanese)).toBe(false);
+    expect(isMissingJapaneseScript(mixed)).toBe(false);
+    expect(isMissingJapaneseScript("")).toBe(false);
+    expect(isMissingJapaneseScript(empty)).toBe(false);
+
+    // Pure Romaji / Latin: opens review in low-confidence and always, skipped in off
+    expect(shouldReviewTranscript("low-confidence", confident, false, romaji)).toBe(true);
+    expect(shouldReviewTranscript("low-confidence", undefined, false, romaji)).toBe(true);
+    expect(shouldReviewTranscript("always", confident, false, romaji)).toBe(true);
+    expect(shouldReviewTranscript("off", confident, false, romaji)).toBe(false);
+    expect(shouldReviewTranscript("off", undefined, false, romaji)).toBe(false);
+
+    // Normal Japanese: follows normal confidence rules across all modes
+    expect(shouldReviewTranscript("low-confidence", confident, false, japanese)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", { ...confident, lowConfidence: true }, false, japanese)).toBe(true);
+    expect(shouldReviewTranscript("always", confident, false, japanese)).toBe(true);
+    expect(shouldReviewTranscript("off", confident, false, japanese)).toBe(false);
+
+    // Mixed Latin + kana/kanji: treated as valid Japanese script
+    expect(shouldReviewTranscript("low-confidence", confident, false, mixed)).toBe(false);
+    expect(shouldReviewTranscript("always", confident, false, mixed)).toBe(true);
+    expect(shouldReviewTranscript("off", confident, false, mixed)).toBe(false);
+
+    // Empty / whitespace transcript: never opens review in any mode
+    expect(shouldReviewTranscript("low-confidence", confident, false, "")).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", confident, false, empty)).toBe(false);
+    expect(shouldReviewTranscript("always", confident, false, empty)).toBe(false);
+    expect(shouldReviewTranscript("always", confident, true, empty)).toBe(false);
+    expect(shouldReviewTranscript("off", confident, false, empty)).toBe(false);
   });
 });

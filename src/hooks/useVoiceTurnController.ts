@@ -8,6 +8,7 @@ import {
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
+  isMissingJapaneseScript,
   isPushToTalkDisabled,
   mergeAsrConfidences,
   nextConsecutiveClippingCount,
@@ -376,12 +377,17 @@ export function useVoiceTurnController({
       shouldReviewTranscript(
         reviewModeRef.current,
         confidence,
-        accentPracticeRef.current
+        accentPracticeRef.current,
+        transcript
       )
     ) {
+      const reviewConfidence =
+        confidence && isMissingJapaneseScript(transcript)
+          ? { ...confidence, lowConfidence: true }
+          : confidence;
       pauseVADRef.current();
       setAmplitude(0);
-      setPendingReviewSync({ rawTranscript: transcript, confidence });
+      setPendingReviewSync({ rawTranscript: transcript, confidence: reviewConfidence });
       setStateSync("reviewing");
       return;
     }
