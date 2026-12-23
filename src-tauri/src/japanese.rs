@@ -1098,6 +1098,7 @@ fn bundled_resource_candidates(
     candidates
 }
 
+#[cfg(test)]
 fn jmdict_resource_candidates(primary: &Path, current_exe: Option<&Path>) -> Vec<PathBuf> {
     bundled_resource_candidates(primary, JMDICT_RESOURCE_REL_PATH, current_exe)
 }
