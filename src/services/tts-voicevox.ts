@@ -19,6 +19,18 @@ const VOICEVOX_BASE_URL = "http://localhost:50021";
 export const VOICEVOX_METADATA_TIMEOUT_MS = 10_000;
 export const VOICEVOX_SYNTHESIS_TIMEOUT_MS = 30_000;
 export const VOICEVOX_WARMUP_TIMEOUT_MS = 120_000;
+export const DEFAULT_VOICEVOX_SPEAKER_ID = 2;
+
+export function parseVoicevoxSpeakerId(voiceId?: string): number {
+  const trimmed = voiceId?.trim() ?? "";
+  if (!/^\d+$/.test(trimmed)) {
+    return DEFAULT_VOICEVOX_SPEAKER_ID;
+  }
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 0
+    ? parsed
+    : DEFAULT_VOICEVOX_SPEAKER_ID;
+}
 
 const inFlightSpeakerWarmups = new Map<number, Promise<void>>();
 
@@ -177,7 +189,7 @@ export const voicevoxEngine: TTSEngine = {
     voiceId?: string,
     options?: TTSynthesisOptions
   ): Promise<ArrayBuffer> {
-    const speakerId = voiceId ? parseInt(voiceId, 10) : 2;
+    const speakerId = parseVoicevoxSpeakerId(voiceId);
     const query = await createAudioQuery(text, speakerId, options?.signal);
     if (options?.speechRate !== undefined) {
       query.speedScale = options.speechRate;
@@ -198,7 +210,9 @@ export const voicevoxEngine: TTSEngine = {
   },
 
   async warmupVoice(voiceId: string): Promise<void> {
-    const speakerId = parseInt(voiceId, 10);
+    const trimmed = voiceId.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const speakerId = Number(trimmed);
     if (!Number.isInteger(speakerId) || speakerId < 0) return;
 
     const existing = inFlightSpeakerWarmups.get(speakerId);

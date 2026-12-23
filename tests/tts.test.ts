@@ -33,6 +33,8 @@ import {
   type TTSEngine,
 } from "@/services/tts";
 import {
+  DEFAULT_VOICEVOX_SPEAKER_ID,
+  parseVoicevoxSpeakerId,
   VOICEVOX_METADATA_TIMEOUT_MS,
   VOICEVOX_SYNTHESIS_TIMEOUT_MS,
   VOICEVOX_WARMUP_TIMEOUT_MS,
@@ -536,5 +538,33 @@ describe("tts.ts", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("falls back to default VOICEVOX speaker (2) for malformed, empty, or cross-engine voiceIds", async () => {
+    expect(parseVoicevoxSpeakerId("bad")).toBe(DEFAULT_VOICEVOX_SPEAKER_ID);
+    expect(parseVoicevoxSpeakerId("")).toBe(DEFAULT_VOICEVOX_SPEAKER_ID);
+    expect(parseVoicevoxSpeakerId("   ")).toBe(DEFAULT_VOICEVOX_SPEAKER_ID);
+    expect(parseVoicevoxSpeakerId("0:Koharu:Happy")).toBe(DEFAULT_VOICEVOX_SPEAKER_ID);
+    expect(parseVoicevoxSpeakerId("-3")).toBe(DEFAULT_VOICEVOX_SPEAKER_ID);
+    expect(parseVoicevoxSpeakerId("14")).toBe(14);
+
+    const seenSpeakers: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        seenSpeakers.push(url.searchParams.get("speaker") ?? "");
+        if (url.pathname === "/audio_query") {
+          return new Response(JSON.stringify({ speedScale: 1.0 }), { status: 200 });
+        }
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+      })
+    );
+
+    for (const invalidId of ["bad", "", "0:Koharu:Happy"]) {
+      await voicevoxEngine.synthesize("テスト", invalidId);
+    }
+    expect(seenSpeakers).toEqual(["2", "2", "2", "2", "2", "2"]);
+    expect(seenSpeakers).not.toContain("NaN");
   });
 });

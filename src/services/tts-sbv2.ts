@@ -47,13 +47,26 @@ function encodeVoiceId(modelId: number, speakerName: string, styleName: string):
   return `${modelId}:${speakerName}:${styleName}`;
 }
 
-function decodeVoiceId(id: string): { modelId: number; speakerName: string; styleName: string } {
-  const [mid, spk, ...rest] = id.split(":");
-  return {
-    modelId: parseInt(mid, 10),
-    speakerName: spk,
-    styleName: rest.join(":"),
-  };
+export function decodeVoiceId(id?: string): {
+  modelId: number;
+  speakerName: string;
+  styleName: string;
+} {
+  const trimmed = id?.trim() ?? "";
+  if (!trimmed) {
+    return { modelId: 0, speakerName: "", styleName: "Neutral" };
+  }
+  const parts = trimmed.split(":");
+  if (parts.length < 3 || !/^\d+$/.test(parts[0])) {
+    return { modelId: 0, speakerName: "", styleName: "Neutral" };
+  }
+  const modelId = Number(parts[0]);
+  if (!Number.isInteger(modelId) || modelId < 0) {
+    return { modelId: 0, speakerName: "", styleName: "Neutral" };
+  }
+  const speakerName = parts[1];
+  const styleName = parts.slice(2).join(":") || "Neutral";
+  return { modelId, speakerName, styleName };
 }
 
 interface SBV2ModelInfo {
@@ -135,16 +148,7 @@ export const sbv2Engine: TTSEngine = {
     voiceId?: string,
     options?: TTSynthesisOptions
   ): Promise<ArrayBuffer> {
-    let modelId = 0;
-    let speakerName = "";
-    let styleName = "Neutral";
-
-    if (voiceId) {
-      const decoded = decodeVoiceId(voiceId);
-      modelId = decoded.modelId;
-      speakerName = decoded.speakerName;
-      styleName = decoded.styleName;
-    }
+    const { modelId, speakerName, styleName } = decodeVoiceId(voiceId);
 
     const params = new URLSearchParams({
       text,

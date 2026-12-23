@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  decodeVoiceId,
   SBV2_METADATA_TIMEOUT_MS,
   SBV2_SYNTHESIS_TIMEOUT_MS,
   sbv2Engine,
@@ -82,5 +83,34 @@ describe("tts-sbv2", () => {
     await abortAssertion;
 
     expect(abortAwareFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("falls back to default SBV2 voice (model_id=0, Neutral) for malformed, empty, or VOICEVOX voiceIds", async () => {
+    expect(decodeVoiceId("bad")).toEqual({ modelId: 0, speakerName: "", styleName: "Neutral" });
+    expect(decodeVoiceId("")).toEqual({ modelId: 0, speakerName: "", styleName: "Neutral" });
+    expect(decodeVoiceId("2")).toEqual({ modelId: 0, speakerName: "", styleName: "Neutral" });
+    expect(decodeVoiceId("bad:Koharu:Happy")).toEqual({
+      modelId: 0,
+      speakerName: "",
+      styleName: "Neutral",
+    });
+
+    const mockArrayBuffer = new ArrayBuffer(8);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => mockArrayBuffer,
+    } as Response);
+
+    for (const invalidId of ["bad", "", "2"]) {
+      await sbv2Engine.synthesize("テスト", invalidId);
+    }
+
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    for (const call of fetchSpy.mock.calls) {
+      const calledUrl = new URL(String(call[0]));
+      expect(calledUrl.searchParams.get("model_id")).toBe("0");
+      expect(calledUrl.searchParams.get("style")).toBe("Neutral");
+      expect(calledUrl.searchParams.get("speaker_name")).toBeNull();
+    }
   });
 });
