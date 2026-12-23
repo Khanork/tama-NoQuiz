@@ -11,6 +11,7 @@ import {
   isPushToTalkDisabled,
   nextConsecutiveClippingCount,
   resolveVoiceErrorTransition,
+  runMicReconnectAttempt,
   shouldReviewTranscript,
 } from "@/lib/voice-turn";
 
@@ -283,5 +284,52 @@ describe("useVoiceTurnController helpers", () => {
       currentState: "transcribing",
     });
     expect(transientError.nextState).toBe("listening");
+  });
+
+  it("attempts mic reconnect once: clears banner on success and keeps device-error on failure without retrying", async () => {
+    let calls = 0;
+    let banner: "device-error" | null = "device-error";
+    let state: "idle" | "listening" = "idle";
+    let reportedError: string | null = null;
+
+    // Failure case (mic still unplugged) -> calls startVoice once, keeps device-error + idle
+    const okFail = await runMicReconnectAttempt({
+      startVoice: async () => {
+        calls += 1;
+        throw new Error("No input device available");
+      },
+      onSuccess: () => {
+        banner = null;
+        state = "listening";
+      },
+      onFailure: (msg) => {
+        banner = "device-error";
+        state = "idle";
+        reportedError = msg;
+      },
+    });
+    expect(okFail).toBe(false);
+    expect(calls).toBe(1);
+    expect(banner).toBe("device-error");
+    expect(state).toBe("idle");
+    expect(reportedError).toBe("No input device available");
+
+    // Success case (mic plugged back in) -> calls startVoice once, clears banner
+    const okSuccess = await runMicReconnectAttempt({
+      startVoice: async () => {
+        calls += 1;
+      },
+      onSuccess: () => {
+        banner = null;
+        state = "listening";
+      },
+      onFailure: () => {
+        banner = "device-error";
+      },
+    });
+    expect(okSuccess).toBe(true);
+    expect(calls).toBe(2);
+    expect(banner).toBeNull();
+    expect(state).toBe("listening");
   });
 });

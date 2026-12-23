@@ -762,6 +762,8 @@ const EN_MESSAGES = {
   "audioWarning.clippingDescription": "Your mic input peaked across consecutive turns. Lower your microphone gain, move slightly back, or avoid Bluetooth hands-free (HFP) mode for clearer Japanese recognition.",
   "audioWarning.deviceErrorTitle": "Microphone connection issue",
   "audioWarning.deviceErrorDescription": "Check your microphone connection or select another input in Settings. Avoid Bluetooth hands-free (HFP) mode if audio drops.",
+  "audioWarning.reconnectMic": "Reconnect mic",
+  "audioWarning.reconnecting": "Reconnecting...",
   "audioWarning.dismiss": "Dismiss",
   // --- F2: Feedback quality, language & furigana ---
   "feedback.aiDisclaimer": "AI feedback may contain mistakes. Double-check grammar notes when in doubt.",
@@ -1545,6 +1547,8 @@ const ES_MESSAGES: Record<TranslationKey, string> = {
   "audioWarning.clippingDescription": "Tu micrófono saturó en varios turnos seguidos. Baja la ganancia, aléjate un poco o evita el modo manos libres Bluetooth (HFP) para mejorar el reconocimiento de japonés.",
   "audioWarning.deviceErrorTitle": "Problema con el micrófono",
   "audioWarning.deviceErrorDescription": "Revisa la conexión de tu micrófono o elige otro dispositivo en Ajustes. Evita el modo manos libres Bluetooth (HFP) si el audio se corta.",
+  "audioWarning.reconnectMic": "Reconectar micrófono",
+  "audioWarning.reconnecting": "Reconectando...",
   "audioWarning.dismiss": "Ocultar",
   // --- F2: Feedback quality, language & furigana ---
   "feedback.aiDisclaimer": "El feedback de la IA puede contener errores. Verifica las notas gramaticales si tienes dudas.",

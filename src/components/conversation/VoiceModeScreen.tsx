@@ -496,6 +496,8 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     cancelReview,
     audioWarning,
     dismissAudioWarning,
+    isReconnectingMic,
+    reconnectMic,
   } = useVoiceTurnController({
     active: inputMode === "voice" && started && runMode === "conversation",
     voiceInputMode,
@@ -974,7 +976,15 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     return (
       <div className="flex h-full flex-col max-w-3xl mx-auto overflow-hidden">
         {audioWarning && (
-          <AudioWarningBanner kind={audioWarning} onDismiss={dismissAudioWarning} />
+          <AudioWarningBanner
+            kind={audioWarning}
+            onDismiss={dismissAudioWarning}
+            reconnecting={isReconnectingMic}
+            onReconnect={() => {
+              setError(null);
+              void reconnectMic();
+            }}
+          />
         )}
         {error && (
           <Alert variant="destructive" className="mx-4 mt-2 mb-0">

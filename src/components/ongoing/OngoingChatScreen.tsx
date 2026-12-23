@@ -375,6 +375,8 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     cancelReview,
     audioWarning,
     dismissAudioWarning,
+    isReconnectingMic,
+    reconnectMic,
   } = useVoiceTurnController({
     active: inputMode === "voice",
     voiceInputMode,
@@ -487,7 +489,15 @@ export function OngoingChatScreen({ chatId, onBack, onContextChange }: OngoingCh
     return (
       <div className="flex flex-col h-screen max-w-3xl mx-auto overflow-hidden">
         {audioWarning && (
-          <AudioWarningBanner kind={audioWarning} onDismiss={dismissAudioWarning} />
+          <AudioWarningBanner
+            kind={audioWarning}
+            onDismiss={dismissAudioWarning}
+            reconnecting={isReconnectingMic}
+            onReconnect={() => {
+              setError(null);
+              void reconnectMic();
+            }}
+          />
         )}
         {error && (
           <Alert variant="destructive" className="mx-4 mt-2 mb-0">

@@ -13,6 +13,7 @@ import {
   mergeAsrConfidences,
   nextConsecutiveClippingCount,
   resolveVoiceErrorTransition,
+  runMicReconnectAttempt,
   shouldReviewTranscript,
   type VoiceConversationState,
 } from "@/lib/voice-turn";
@@ -107,6 +108,7 @@ export function useVoiceTurnController({
   const [amplitude, setAmplitude] = useState(0);
   const [pendingReview, setPendingReview] = useState<PendingVoiceReview | null>(null);
   const [audioWarning, setAudioWarning] = useState<AudioWarningKind | null>(null);
+  const [isReconnectingMic, setIsReconnectingMic] = useState(false);
 
   const activeRef = useRef(active);
   const ttsAvailableRef = useRef(ttsAvailable);
@@ -137,6 +139,7 @@ export function useVoiceTurnController({
   const pauseVADRef = useRef<() => void>(() => {});
   const resumeVADRef = useRef<() => void>(() => {});
   const isListeningRef = useRef(false);
+  const reconnectingMicRef = useRef(false);
 
   useEffect(() => {
     activeRef.current = active;
@@ -779,6 +782,33 @@ export function useVoiceTurnController({
     [setStateSync, waitEchoGuard]
   );
 
+  const reconnectMic = useCallback(async (): Promise<boolean> => {
+    if (reconnectingMicRef.current) return false;
+    reconnectingMicRef.current = true;
+    setIsReconnectingMic(true);
+    try {
+      return await runMicReconnectAttempt({
+        startVoice: () =>
+          startVoice({
+            startPaused: false,
+            initialState: "listening",
+            requireWhisperLoaded: getTranscriptionEngine() === "local",
+          }),
+        onSuccess: () => {
+          setAudioWarning(null);
+        },
+        onFailure: (message) => {
+          setAudioWarning("device-error");
+          setStateSync("idle");
+          onErrorRef.current?.(message);
+        },
+      });
+    } finally {
+      reconnectingMicRef.current = false;
+      setIsReconnectingMic(false);
+    }
+  }, [setStateSync, startVoice]);
+
   // Clean up timers, abort in-flight streams, and stop active playback on unmount.
   useEffect(() => {
     return () => {
@@ -818,5 +848,7 @@ export function useVoiceTurnController({
     cancelReview,
     audioWarning,
     dismissAudioWarning,
+    isReconnectingMic,
+    reconnectMic,
   };
 }

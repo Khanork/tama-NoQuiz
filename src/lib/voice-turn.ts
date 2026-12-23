@@ -193,3 +193,24 @@ export function resolveVoiceErrorTransition(params: {
     nextState: currentState,
   };
 }
+
+/**
+ * Single-shot mic reconnect helper: invokes `startVoice` once without any
+ * automatic retry loop. On failure, restores the device-error warning banner,
+ * transitions state to `"idle"`, and surfaces the error message.
+ */
+export async function runMicReconnectAttempt(params: {
+  startVoice: () => Promise<unknown>;
+  onSuccess: () => void;
+  onFailure: (message: string) => void;
+}): Promise<boolean> {
+  try {
+    await params.startVoice();
+    params.onSuccess();
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    params.onFailure(message);
+    return false;
+  }
+}

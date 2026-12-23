@@ -1,4 +1,4 @@
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
@@ -7,9 +7,16 @@ import type { AudioWarningKind } from "@/hooks/useVoiceTurnController";
 interface AudioWarningBannerProps {
   kind: AudioWarningKind;
   onDismiss: () => void;
+  onReconnect?: () => void;
+  reconnecting?: boolean;
 }
 
-export function AudioWarningBanner({ kind, onDismiss }: AudioWarningBannerProps) {
+export function AudioWarningBanner({
+  kind,
+  onDismiss,
+  onReconnect,
+  reconnecting = false,
+}: AudioWarningBannerProps) {
   const { t } = useI18n();
   const isDeviceError = kind === "device-error";
 
@@ -34,6 +41,25 @@ export function AudioWarningBanner({ kind, onDismiss }: AudioWarningBannerProps)
             ? t("audioWarning.deviceErrorDescription")
             : t("audioWarning.clippingDescription")}
         </AlertDescription>
+        {isDeviceError && onReconnect && (
+          <div className="mt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              disabled={reconnecting}
+              onClick={onReconnect}
+            >
+              <RefreshCw
+                className={`mr-1.5 size-3 ${reconnecting ? "animate-spin" : ""}`}
+              />
+              {reconnecting
+                ? t("audioWarning.reconnecting")
+                : t("audioWarning.reconnectMic")}
+            </Button>
+          </div>
+        )}
       </div>
       <Button
         type="button"
