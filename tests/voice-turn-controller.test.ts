@@ -10,6 +10,7 @@ import {
   isMissingJapaneseScript,
   isPushToTalkDisabled,
   nextConsecutiveClippingCount,
+  resolveVoiceErrorTransition,
   shouldReviewTranscript,
 } from "@/lib/voice-turn";
 
@@ -203,5 +204,84 @@ describe("useVoiceTurnController helpers", () => {
     expect(shouldReviewTranscript("always", confident, false, empty)).toBe(false);
     expect(shouldReviewTranscript("always", confident, true, empty)).toBe(false);
     expect(shouldReviewTranscript("off", confident, false, empty)).toBe(false);
+  });
+
+  it("resets speech-active and moves to idle (never listening) when voice-error reports disconnect", () => {
+    const disconnectMsg = "Audio input stream disconnected unexpectedly";
+
+    // Disconnected mid-speech: must reset speech-active flag and transition to idle
+    const midSpeech = resolveVoiceErrorTransition({
+      message: disconnectMsg,
+      active: true,
+      isListening: true,
+      voiceTurnInFlight: false,
+      voiceSpeechActive: true,
+      hasPendingReview: false,
+      currentState: "listening",
+    });
+    expect(midSpeech).toEqual({
+      isDisconnected: true,
+      shouldResetSpeechActive: true,
+      shouldClearPendingTurn: true,
+      nextState: "idle",
+    });
+
+    // Disconnected while waiting/listening: must transition to idle, not listening
+    const whileWaiting = resolveVoiceErrorTransition({
+      message: disconnectMsg,
+      active: true,
+      isListening: false,
+      voiceTurnInFlight: false,
+      voiceSpeechActive: false,
+      hasPendingReview: false,
+      currentState: "listening",
+    });
+    expect(whileWaiting).toEqual({
+      isDisconnected: true,
+      shouldResetSpeechActive: true,
+      shouldClearPendingTurn: true,
+      nextState: "idle",
+    });
+
+    // Disconnected while reviewing transcript: reset speech-active, preserve reviewing state
+    const whileReviewing = resolveVoiceErrorTransition({
+      message: disconnectMsg,
+      active: true,
+      isListening: false,
+      voiceTurnInFlight: false,
+      voiceSpeechActive: true,
+      hasPendingReview: true,
+      currentState: "reviewing",
+    });
+    expect(whileReviewing).toEqual({
+      isDisconnected: true,
+      shouldResetSpeechActive: true,
+      shouldClearPendingTurn: false,
+      nextState: "reviewing",
+    });
+
+    // Non-disconnect error while mic is dead must NOT force listening
+    const deadMicError = resolveVoiceErrorTransition({
+      message: "Whisper transcription failed",
+      active: true,
+      isListening: false,
+      voiceTurnInFlight: false,
+      voiceSpeechActive: false,
+      hasPendingReview: false,
+      currentState: "idle",
+    });
+    expect(deadMicError.nextState).toBe("idle");
+
+    // Non-disconnect error while mic is alive returns to listening
+    const transientError = resolveVoiceErrorTransition({
+      message: "Whisper transcription failed",
+      active: true,
+      isListening: true,
+      voiceTurnInFlight: false,
+      voiceSpeechActive: false,
+      hasPendingReview: false,
+      currentState: "transcribing",
+    });
+    expect(transientError.nextState).toBe("listening");
   });
 });

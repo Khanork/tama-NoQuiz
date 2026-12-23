@@ -123,3 +123,73 @@ export function nextConsecutiveClippingCount(
 ): number {
   return isClipping ? currentCount + 1 : 0;
 }
+
+export function isVoiceStreamDisconnectedError(message: string): boolean {
+  return /disconnected/i.test(message);
+}
+
+export interface VoiceErrorTransition {
+  isDisconnected: boolean;
+  shouldResetSpeechActive: boolean;
+  shouldClearPendingTurn: boolean;
+  nextState: VoiceConversationState;
+}
+
+/**
+ * Compute the safe voice state transition when `useVADRecorder` reports an error.
+ * When the underlying audio stream disconnects (e.g. mic unplugged or Bluetooth
+ * HFP drop), speech-active flags are reset and the controller moves to `"idle"`
+ * rather than `"listening"` because the capture stream is no longer alive.
+ */
+export function resolveVoiceErrorTransition(params: {
+  message: string;
+  active: boolean;
+  isListening: boolean;
+  voiceTurnInFlight: boolean;
+  voiceSpeechActive: boolean;
+  hasPendingReview: boolean;
+  currentState: VoiceConversationState;
+}): VoiceErrorTransition {
+  const {
+    message,
+    active,
+    isListening,
+    voiceTurnInFlight,
+    voiceSpeechActive,
+    hasPendingReview,
+    currentState,
+  } = params;
+
+  const isDisconnected = isVoiceStreamDisconnectedError(message);
+  if (isDisconnected) {
+    const canReturnToIdle = !voiceTurnInFlight && !hasPendingReview;
+    return {
+      isDisconnected: true,
+      shouldResetSpeechActive: true,
+      shouldClearPendingTurn: canReturnToIdle,
+      nextState: canReturnToIdle ? "idle" : currentState,
+    };
+  }
+
+  if (
+    active &&
+    isListening &&
+    !voiceTurnInFlight &&
+    !voiceSpeechActive &&
+    !hasPendingReview
+  ) {
+    return {
+      isDisconnected: false,
+      shouldResetSpeechActive: false,
+      shouldClearPendingTurn: false,
+      nextState: "listening",
+    };
+  }
+
+  return {
+    isDisconnected: false,
+    shouldResetSpeechActive: false,
+    shouldClearPendingTurn: false,
+    nextState: currentState,
+  };
+}

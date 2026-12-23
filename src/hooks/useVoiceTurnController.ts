@@ -12,6 +12,7 @@ import {
   isPushToTalkDisabled,
   mergeAsrConfidences,
   nextConsecutiveClippingCount,
+  resolveVoiceErrorTransition,
   shouldReviewTranscript,
   type VoiceConversationState,
 } from "@/lib/voice-turn";
@@ -548,14 +549,32 @@ export function useVoiceTurnController({
       if (/(audio|microphone|mic|stream|disconnected|device)/i.test(message)) {
         setAudioWarning("device-error");
       }
+      const transition = resolveVoiceErrorTransition({
+        message,
+        active: activeRef.current,
+        isListening: isListeningRef.current,
+        voiceTurnInFlight: voiceTurnInFlightRef.current,
+        voiceSpeechActive: voiceSpeechActiveRef.current,
+        hasPendingReview: pendingReviewRef.current !== null,
+        currentState: conversationStateRef.current,
+      });
+      if (transition.isDisconnected) {
+        isListeningRef.current = false;
+      }
+      if (transition.shouldResetSpeechActive) {
+        voiceSpeechActiveRef.current = false;
+        clearContinuationTimer();
+        continuationElapsedRef.current = false;
+        setAmplitude(0);
+      }
+      if (transition.shouldClearPendingTurn) {
+        pendingTranscriptPartsRef.current = [];
+        pendingConfidencesRef.current = [];
+        pendingTranscriptionsRef.current = 0;
+      }
       onErrorRef.current?.(message);
-      if (
-        activeRef.current &&
-        !voiceTurnInFlightRef.current &&
-        !voiceSpeechActiveRef.current &&
-        !pendingReviewRef.current
-      ) {
-        setStateSync("listening");
+      if (transition.nextState !== conversationStateRef.current) {
+        setStateSync(transition.nextState);
       }
     },
   });
