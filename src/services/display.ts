@@ -111,7 +111,9 @@ export function getFontScale(): number {
 
 export function applyFontScale(percent: number) {
   const clamped = clampFontScale(percent);
-  document.documentElement.style.fontSize = `${clamped}%`;
+  if (typeof document !== "undefined" && document.documentElement?.style) {
+    document.documentElement.style.fontSize = `${clamped}%`;
+  }
 }
 
 export function setFontScale(percent: number) {

@@ -2,9 +2,11 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import {
   getAppLocale,
+  getFeedbackLanguage,
   isApiOnboardingDismissed,
   setApiOnboardingDismissed,
   setAppLocale,
+  setFeedbackLanguage,
 } from "@/services/app-config";
 import {
   getLLMProvider,
@@ -26,7 +28,14 @@ import {
   setAutomaticModelRecoveryEnabled,
   setReasoningPreference,
 } from "@/services/model-compatibility";
-import { getDisplayMode, setDisplayMode } from "@/services/display";
+import {
+  getDisplayMode,
+  getFontScale,
+  MAX_FONT_SCALE,
+  MIN_FONT_SCALE,
+  setDisplayMode,
+  setFontScale,
+} from "@/services/display";
 import { emitConfigChanged, emitDataChanged } from "@/services/app-events";
 import {
   getCustomScenarios,
@@ -74,9 +83,11 @@ import {
   getConversationAccentPractice,
   getStoredAudioInputDevice,
   getVoiceInputMode,
+  getVoiceTranscriptReviewMode,
   setConversationAccentPractice,
   setSelectedAudioInputDevice,
   setVoiceInputMode,
+  setVoiceTranscriptReviewMode,
 } from "@/services/voice-input";
 import type {
   AccountBundleV1,
@@ -353,6 +364,7 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.automaticModelRecovery === undefined ||
       typeof value.automaticModelRecovery === "boolean") &&
     (value.displayMode === "light" || value.displayMode === "dark" || value.displayMode === "system") &&
+    (value.fontScale === undefined || isNumber(value.fontScale)) &&
     (value.ttsEngine === "voicevox" || value.ttsEngine === "sbv2") &&
     (value.ttsVoiceId === null || isString(value.ttsVoiceId)) &&
     (value.ttsSpeechRate === undefined || isNumber(value.ttsSpeechRate)) &&
@@ -375,8 +387,17 @@ function isAccountPreferences(value: unknown): value is AccountPreferences {
     (value.voiceInputMode === undefined ||
       value.voiceInputMode === "automatic" ||
       value.voiceInputMode === "push-to-talk") &&
+    (value.voiceTranscriptReview === undefined ||
+      value.voiceTranscriptReview === "off" ||
+      value.voiceTranscriptReview === "low-confidence" ||
+      value.voiceTranscriptReview === "always") &&
     (value.conversationAccentPractice === undefined ||
       typeof value.conversationAccentPractice === "boolean") &&
+    (value.feedbackLanguage === undefined ||
+      value.feedbackLanguage === "auto" ||
+      value.feedbackLanguage === "en" ||
+      value.feedbackLanguage === "es" ||
+      value.feedbackLanguage === "vi") &&
     (value.audioInputDevice === undefined ||
       value.audioInputDevice === null ||
       isString(value.audioInputDevice))
@@ -456,6 +477,16 @@ export function validateAccountBundle(value: unknown): AccountBundleV1 {
         : restPrefs;
   }
 
+  if (cleanedPreferences.fontScale !== undefined) {
+    cleanedPreferences = {
+      ...cleanedPreferences,
+      fontScale: Math.min(
+        MAX_FONT_SCALE,
+        Math.max(MIN_FONT_SCALE, cleanedPreferences.fontScale)
+      ),
+    };
+  }
+
   return {
     ...withoutLegacyQuizzes,
     preferences: cleanedPreferences,
@@ -478,6 +509,7 @@ export function getAccountPreferences(): AccountPreferences {
     reasoningPreference: getReasoningPreference(),
     automaticModelRecovery: isAutomaticModelRecoveryEnabled(),
     displayMode: getDisplayMode(),
+    fontScale: getFontScale(),
     ttsEngine: getStoredEngineType(),
     ttsVoiceId: getStoredVoiceId(),
     ttsSpeechRate: getStoredSpeechRate(),
@@ -488,7 +520,9 @@ export function getAccountPreferences(): AccountPreferences {
     whisperModel: getStoredWhisperModelId(),
     whisperCpuThreads: getStoredWhisperCpuThreads(),
     voiceInputMode: getVoiceInputMode(),
+    voiceTranscriptReview: getVoiceTranscriptReviewMode(),
     conversationAccentPractice: getConversationAccentPractice(),
+    feedbackLanguage: getFeedbackLanguage(),
     audioInputDevice: getStoredAudioInputDevice(),
   };
 }
@@ -505,6 +539,9 @@ export async function applyAccountPreferences(preferences: AccountPreferences): 
   setReasoningPreference(preferences.reasoningPreference ?? "auto");
   setAutomaticModelRecoveryEnabled(preferences.automaticModelRecovery ?? true);
   setDisplayMode(preferences.displayMode);
+  if (preferences.fontScale !== undefined) {
+    setFontScale(preferences.fontScale);
+  }
   setStoredEngineType(preferences.ttsEngine);
   if (preferences.ttsSpeechRate !== undefined) {
     setStoredSpeechRate(preferences.ttsSpeechRate);
@@ -544,8 +581,14 @@ export async function applyAccountPreferences(preferences: AccountPreferences): 
   if (preferences.voiceInputMode !== undefined) {
     setVoiceInputMode(preferences.voiceInputMode);
   }
+  if (preferences.voiceTranscriptReview !== undefined) {
+    setVoiceTranscriptReviewMode(preferences.voiceTranscriptReview);
+  }
   if (preferences.conversationAccentPractice !== undefined) {
     setConversationAccentPractice(preferences.conversationAccentPractice);
+  }
+  if (preferences.feedbackLanguage !== undefined) {
+    setFeedbackLanguage(preferences.feedbackLanguage);
   }
 
   const backendTasks: Promise<unknown>[] = [];

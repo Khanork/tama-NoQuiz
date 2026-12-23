@@ -30,6 +30,9 @@ export function installMockBrowserStorage() {
   const classes = new Set<string>();
   vi.stubGlobal("document", {
     documentElement: {
+      style: {
+        fontSize: "",
+      },
       classList: {
         toggle(name: string, force?: boolean) {
           const shouldAdd = force ?? !classes.has(name);

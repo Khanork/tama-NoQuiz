@@ -278,6 +278,7 @@ export interface AccountPreferences {
   reasoningPreference?: ReasoningPreference;
   automaticModelRecovery?: boolean;
   displayMode: "light" | "dark" | "system";
+  fontScale?: number;
   ttsEngine: "voicevox" | "sbv2";
   ttsVoiceId: string | null;
   ttsSpeechRate?: number;

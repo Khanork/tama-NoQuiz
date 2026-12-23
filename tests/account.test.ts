@@ -7,10 +7,14 @@ import {
   getAccountPreferences,
   validateAccountBundle,
 } from "@/services/account";
+import { getFeedbackLanguage, setFeedbackLanguage } from "@/services/app-config";
+import { getFontScale, setFontScale } from "@/services/display";
 import { getStoredVoiceTuning, setStoredVoiceTuning } from "@/services/tts";
 import {
   getConversationAccentPractice,
+  getVoiceTranscriptReviewMode,
   setConversationAccentPractice,
+  setVoiceTranscriptReviewMode,
 } from "@/services/voice-input";
 import { formatSenseiMessageForModel } from "@/services/sensei";
 import { installMockBrowserStorage } from "./helpers/browser-env";
@@ -113,6 +117,56 @@ describe("account.ts", () => {
     expect(validated.preferences.voicevoxCpuThreads).toBeUndefined();
     expect(validated.preferences.voicevoxVoiceTuning).toBeUndefined();
     expect(validated.preferences.conversationAccentPractice).toBeUndefined();
+    expect(validated.preferences.voiceTranscriptReview).toBeUndefined();
+    expect(validated.preferences.feedbackLanguage).toBeUndefined();
+    expect(validated.preferences.fontScale).toBeUndefined();
+  });
+
+  it("round-trips voiceTranscriptReview, feedbackLanguage, and fontScale while keeping current values on legacy backups", async () => {
+    installMockBrowserStorage();
+    localStorage.setItem("tama_app_locale", "en");
+
+    // Defaults
+    expect(getVoiceTranscriptReviewMode()).toBe("low-confidence");
+    expect(getFeedbackLanguage()).toBe("auto");
+    expect(getFontScale()).toBe(100);
+
+    // Export captures custom values
+    setVoiceTranscriptReviewMode("always");
+    setFeedbackLanguage("vi");
+    setFontScale(125);
+    const exportedPrefs = getAccountPreferences();
+    expect(exportedPrefs.voiceTranscriptReview).toBe("always");
+    expect(exportedPrefs.feedbackLanguage).toBe("vi");
+    expect(exportedPrefs.fontScale).toBe(125);
+
+    // Modern backup restores and clamps out-of-range fontScale
+    const modern = makeLegacyBackupObject();
+    Object.assign(modern.preferences, {
+      voiceTranscriptReview: "off",
+      feedbackLanguage: "es",
+      fontScale: 999,
+    });
+    const validatedModern = validateAccountBundle(modern);
+    expect(validatedModern.preferences.voiceTranscriptReview).toBe("off");
+    expect(validatedModern.preferences.feedbackLanguage).toBe("es");
+    expect(validatedModern.preferences.fontScale).toBe(200);
+
+    await applyAccountPreferences(validatedModern.preferences);
+    expect(getVoiceTranscriptReviewMode()).toBe("off");
+    expect(getFeedbackLanguage()).toBe("es");
+    expect(getFontScale()).toBe(200);
+
+    // Legacy backup omitting all 3 fields must NOT overwrite current values
+    setVoiceTranscriptReviewMode("always");
+    setFeedbackLanguage("vi");
+    setFontScale(115);
+    const legacy = makeLegacyBackupObject();
+    const validatedLegacy = validateAccountBundle(legacy);
+    await applyAccountPreferences(validatedLegacy.preferences);
+    expect(getVoiceTranscriptReviewMode()).toBe("always");
+    expect(getFeedbackLanguage()).toBe("vi");
+    expect(getFontScale()).toBe(115);
   });
 
   it("round-trips conversationAccentPractice and preserves existing value on legacy backups", async () => {
