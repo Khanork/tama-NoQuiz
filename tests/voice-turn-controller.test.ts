@@ -6,6 +6,7 @@ import {
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
+  formatVoiceTtsError,
   hasJapaneseKanaOrKanji,
   isMissingJapaneseScript,
   isPushToTalkDisabled,
@@ -331,5 +332,20 @@ describe("useVoiceTurnController helpers", () => {
     expect(calls).toBe(2);
     expect(banner).toBeNull();
     expect(state).toBe("listening");
+  });
+
+  it("surfaces TTS timeout errors while keeping user-initiated aborts silent", () => {
+    const vvTimeout = new Error("VOICEVOX synthesis timed out after 30s");
+    const sbv2Timeout = new Error("SBV2 synthesis timed out after 30s");
+    const userAbort = new DOMException("Aborted", "AbortError");
+
+    expect(formatVoiceTtsError(vvTimeout, false)).toBe(
+      "VOICEVOX synthesis timed out after 30s"
+    );
+    expect(formatVoiceTtsError(sbv2Timeout, false)).toBe(
+      "SBV2 synthesis timed out after 30s"
+    );
+    expect(formatVoiceTtsError(userAbort, false)).toBeNull();
+    expect(formatVoiceTtsError(vvTimeout, true)).toBeNull();
   });
 });

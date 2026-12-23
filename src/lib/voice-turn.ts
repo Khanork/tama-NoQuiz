@@ -1,3 +1,4 @@
+import { isAbortError } from "@/services/sse-parser";
 import type { AsrConfidence, VoiceTranscriptReviewMode } from "@/types";
 
 export type VoiceConversationState =
@@ -213,4 +214,21 @@ export async function runMicReconnectAttempt(params: {
     params.onFailure(message);
     return false;
   }
+}
+
+/**
+ * Distinguish user-initiated cancellation (silent -> null) from real TTS
+ * failures such as fetch timeouts or engine HTTP errors (surface to user).
+ */
+export function formatVoiceTtsError(
+  err: unknown,
+  abortedByUser: boolean
+): string | null {
+  if (abortedByUser || isAbortError(err)) {
+    return null;
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  return "Text-to-speech playback failed.";
 }

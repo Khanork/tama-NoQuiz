@@ -567,4 +567,41 @@ describe("tts.ts", () => {
     expect(seenSpeakers).toEqual(["2", "2", "2", "2", "2", "2"]);
     expect(seenSpeakers).not.toContain("NaN");
   });
+
+  it("propagates VOICEVOX timeout errors from createStreamingSpeaker.finish() instead of treating them as user abort", async () => {
+    vi.useFakeTimers();
+    try {
+      installMockBrowserStorage();
+      setStoredEngineType("voicevox");
+      setStoredVoiceId("2");
+      registerEngine(voicevoxEngine);
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_input: RequestInfo | URL, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true }
+              );
+            })
+        )
+      );
+
+      const speaker = createStreamingSpeaker();
+      speaker.enqueue("こんにちは。");
+      const finishPromise = speaker.finish();
+      const rejection = expect(finishPromise).rejects.toThrow(
+        /VOICEVOX audio_query timed out after 30s/
+      );
+
+      await vi.advanceTimersByTimeAsync(VOICEVOX_SYNTHESIS_TIMEOUT_MS);
+      await rejection;
+    } finally {
+      stopCurrentAudio();
+      vi.useRealTimers();
+    }
+  });
 });

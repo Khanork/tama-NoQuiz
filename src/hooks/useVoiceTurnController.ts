@@ -8,6 +8,7 @@ import {
   canFinalizeVoiceTurn,
   canInterruptVoiceTurn,
   combineTranscriptParts,
+  formatVoiceTtsError,
   isMissingJapaneseScript,
   isPushToTalkDisabled,
   mergeAsrConfidences,
@@ -218,7 +219,11 @@ export function useVoiceTurnController({
       try {
         await speak(text, { onAmplitude: setAmplitude });
       } catch (err) {
-        console.error("TTS error:", err);
+        const ttsErrMsg = formatVoiceTtsError(err, sessionTokenRef.current !== token);
+        if (ttsErrMsg) {
+          console.error("TTS error:", err);
+          onErrorRef.current?.(ttsErrMsg);
+        }
       }
 
       if (sessionTokenRef.current !== token) {
@@ -288,8 +293,13 @@ export function useVoiceTurnController({
           try {
             await activeSpeaker.finish();
           } catch (err) {
-            if (!turnAbort.signal.aborted) {
+            const ttsErrMsg = formatVoiceTtsError(
+              err,
+              turnAbort.signal.aborted || sessionTokenRef.current !== token
+            );
+            if (ttsErrMsg) {
               console.error("TTS error:", err);
+              onErrorRef.current?.(ttsErrMsg);
             }
           }
           if (sessionTokenRef.current !== token || turnAbort.signal.aborted) {
@@ -338,7 +348,7 @@ export function useVoiceTurnController({
         if (sessionTokenRef.current === token) {
           voiceTurnInFlightRef.current = false;
           setAmplitude(0);
-          if (activeRef.current) {
+          if (activeRef.current && isListeningRef.current) {
             resumeVADRef.current();
             setStateSync("listening");
           } else {
@@ -764,6 +774,15 @@ export function useVoiceTurnController({
         });
         if (shouldResumeAfterReplay && sessionTokenRef.current === token && replaySeqRef.current === seq) {
           await waitEchoGuard(token);
+        }
+      } catch (err) {
+        const ttsErrMsg = formatVoiceTtsError(
+          err,
+          sessionTokenRef.current !== token || replaySeqRef.current !== seq
+        );
+        if (ttsErrMsg) {
+          console.error("TTS error:", err);
+          onErrorRef.current?.(ttsErrMsg);
         }
       } finally {
         if (
