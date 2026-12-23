@@ -1,3 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
+import { setWhisperCpuThreads } from "@/services/whisper-local";
+
 /**
  * Additional `localStorage` preference/state keys cleared by "Clear All Data"
  * in Settings so no user preferences, UI state, or feature flags linger after reset.
@@ -30,4 +33,23 @@ export function clearAdditionalLocalStorageKeys(
   for (const key of CLEAR_ALL_LOCAL_STORAGE_KEYS) {
     storage.removeItem(key);
   }
+}
+
+/**
+ * Reset persisted Rust-side CPU thread override files for Whisper and VOICEVOX
+ * back to Auto (`null`) during "Clear All Data".
+ */
+export async function resetBackendCpuThreadOverrides(): Promise<void> {
+  const isTauriRuntime =
+    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  await Promise.all([
+    setWhisperCpuThreads(null).catch(() => {}),
+    isTauriRuntime
+      ? invoke("set_voicevox_cpu_threads", {
+          threads: null,
+          restartIfRunning: false,
+        }).catch(() => {})
+      : Promise.resolve(),
+  ]);
 }

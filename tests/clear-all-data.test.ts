@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import {
   CLEAR_ALL_LOCAL_STORAGE_KEYS,
   clearAdditionalLocalStorageKeys,
+  resetBackendCpuThreadOverrides,
 } from "@/lib/clear-storage-keys";
 import { installMockBrowserStorage } from "./helpers/browser-env";
 
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => ({})),
+}));
+
 describe("clearAdditionalLocalStorageKeys", () => {
   afterEach(() => {
+    vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -50,5 +57,24 @@ describe("clearAdditionalLocalStorageKeys", () => {
       expect(localStorage.getItem(key)).toBeNull();
     }
     expect(localStorage.getItem("unrelated_key")).toBe("keep");
+  });
+
+  it("resets persisted Whisper and VOICEVOX Rust CPU thread overrides to null", async () => {
+    installMockBrowserStorage();
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    await resetBackendCpuThreadOverrides();
+
+    expect(invoke).toHaveBeenCalledWith("set_whisper_cpu_threads", {
+      threads: null,
+    });
+    expect(invoke).toHaveBeenCalledWith("set_voicevox_cpu_threads", {
+      threads: null,
+      restartIfRunning: false,
+    });
+
+    // Rejections from backend IPC are swallowed cleanly so Clear All Data still completes
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("ipc error"));
+    await expect(resetBackendCpuThreadOverrides()).resolves.toBeUndefined();
   });
 });
