@@ -8,9 +8,13 @@
  */
 
 import type { TTSEngine, TTSSpeaker, TTSynthesisOptions } from "./tts";
+import { runWithFetchTimeout } from "./tts-fetch";
 
 const STORAGE_KEY_SBV2_URL = "tama_sbv2_url";
 const DEFAULT_SBV2_URL = "http://localhost:5001";
+
+export const SBV2_METADATA_TIMEOUT_MS = 10_000;
+export const SBV2_SYNTHESIS_TIMEOUT_MS = 30_000;
 
 /**
  * Convert a speaking speed multiplier (e.g. 1.25 = faster, 0.8 = slower)
@@ -68,22 +72,41 @@ export const sbv2Engine: TTSEngine = {
 
   async checkStatus(): Promise<boolean> {
     try {
-      const r = await fetch(directUrl("/models/info"), { method: "GET" });
-      if (!r.ok) return false;
-      // Verify it's real SBV2 JSON (macOS AirPlay on port 5000 returns binary plist)
-      const text = await r.text();
-      JSON.parse(text);
-      return true;
+      return await runWithFetchTimeout(
+        SBV2_METADATA_TIMEOUT_MS,
+        undefined,
+        "SBV2 status check",
+        async (signal) => {
+          const r = await fetch(directUrl("/models/info"), {
+            method: "GET",
+            signal,
+          });
+          if (!r.ok) return false;
+          // Verify it's real SBV2 JSON (macOS AirPlay on port 5000 returns binary plist)
+          const text = await r.text();
+          JSON.parse(text);
+          return true;
+        }
+      );
     } catch {
       return false;
     }
   },
 
   async getSpeakers(): Promise<TTSSpeaker[]> {
-    const r = await fetch(directUrl("/models/info"), { method: "GET" });
-    if (!r.ok) throw new Error(`Failed to get SBV2 models (${r.status})`);
-
-    const models: SBV2ModelInfo = await r.json();
+    const models = await runWithFetchTimeout(
+      SBV2_METADATA_TIMEOUT_MS,
+      undefined,
+      "SBV2 models",
+      async (signal) => {
+        const r = await fetch(directUrl("/models/info"), {
+          method: "GET",
+          signal,
+        });
+        if (!r.ok) throw new Error(`Failed to get SBV2 models (${r.status})`);
+        return (await r.json()) as SBV2ModelInfo;
+      }
+    );
     const speakers: TTSSpeaker[] = [];
 
     for (const [modelName, info] of Object.entries(models)) {
@@ -139,14 +162,21 @@ export const sbv2Engine: TTSEngine = {
       params.set("length", length.toFixed(2));
     }
 
-    const r = await fetch(directUrl(`/voice?${params.toString()}`), {
-      method: "GET",
-      signal: options?.signal,
-    });
-    if (!r.ok) {
-      throw new Error(`SBV2 synthesis failed (${r.status})`);
-    }
+    return runWithFetchTimeout(
+      SBV2_SYNTHESIS_TIMEOUT_MS,
+      options?.signal,
+      "SBV2 synthesis",
+      async (signal) => {
+        const r = await fetch(directUrl(`/voice?${params.toString()}`), {
+          method: "GET",
+          signal,
+        });
+        if (!r.ok) {
+          throw new Error(`SBV2 synthesis failed (${r.status})`);
+        }
 
-    return r.arrayBuffer();
+        return await r.arrayBuffer();
+      }
+    );
   },
 };

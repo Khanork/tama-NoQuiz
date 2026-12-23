@@ -32,7 +32,12 @@ import {
   stripJapaneseReadingAnnotations,
   type TTSEngine,
 } from "@/services/tts";
-import { voicevoxEngine } from "@/services/tts-voicevox";
+import {
+  VOICEVOX_METADATA_TIMEOUT_MS,
+  VOICEVOX_SYNTHESIS_TIMEOUT_MS,
+  VOICEVOX_WARMUP_TIMEOUT_MS,
+  voicevoxEngine,
+} from "@/services/tts-voicevox";
 import { installMockBrowserStorage } from "./helpers/browser-env";
 
 describe("tts.ts", () => {
@@ -334,8 +339,16 @@ describe("tts.ts", () => {
     });
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(fetchSpy.mock.calls[0][1]?.signal).toBe(controller.signal);
-    expect(fetchSpy.mock.calls[1][1]?.signal).toBe(controller.signal);
+    expect(fetchSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(fetchSpy.mock.calls[1][1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(fetchSpy.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    expect(fetchSpy.mock.calls[1][1]?.signal?.aborted).toBe(false);
+
+    controller.abort();
+    await expect(
+      voicevoxEngine.synthesize("こんにちは。", "2", { signal: controller.signal })
+    ).rejects.toThrow("Aborted");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("warms up uninitialized VOICEVOX speakers via /initialize_speaker and deduplicates in-flight calls", async () => {
@@ -456,5 +469,72 @@ describe("tts.ts", () => {
       pitchScale: 0,
       intonationScale: 1,
     });
+  });
+
+  it("enforces VOICEVOX timeouts (10s metadata, 30s synthesis, 120s warmup) and preserves external abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const abortOnSignal = (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true }
+          );
+        });
+
+      const fetchMock = vi.fn(abortOnSignal);
+      vi.stubGlobal("fetch", fetchMock);
+
+      // 1. /version times out after 10s -> checkStatus returns false
+      const statusPromise = voicevoxEngine.checkStatus();
+      await vi.advanceTimersByTimeAsync(VOICEVOX_METADATA_TIMEOUT_MS);
+      await expect(statusPromise).resolves.toBe(false);
+
+      // 2. /audio_query times out after 30s -> rejects with clear timeout error
+      const queryPromise = voicevoxEngine.synthesize("こんにちは。", "2");
+      const queryAssertion = expect(queryPromise).rejects.toThrow(
+        /VOICEVOX audio_query timed out after 30s/
+      );
+      await vi.advanceTimersByTimeAsync(VOICEVOX_SYNTHESIS_TIMEOUT_MS);
+      await queryAssertion;
+
+      // 3. External AbortSignal still cancels immediately as AbortError (not timeout)
+      const external = new AbortController();
+      const externalAbortPromise = voicevoxEngine.synthesize("こんにちは。", "2", {
+        signal: external.signal,
+      });
+      const externalAbortAssertion = expect(externalAbortPromise).rejects.toThrow("Aborted");
+      external.abort();
+      await externalAbortAssertion;
+
+      // 4. warmupVoice: /is_initialized_speaker -> false, then /initialize_speaker hangs -> 120s timeout settles cleanly
+      let initAborted = false;
+      fetchMock.mockImplementation((input, init) => {
+        const url = String(input);
+        if (url.includes("/is_initialized_speaker")) {
+          return Promise.resolve(new Response("false", { status: 200 }));
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              initAborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true }
+          );
+        });
+      });
+
+      const warmupPromise = voicevoxEngine.warmupVoice!("2");
+      await vi.advanceTimersByTimeAsync(VOICEVOX_WARMUP_TIMEOUT_MS - 1_000);
+      expect(initAborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await warmupPromise;
+      expect(initAborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

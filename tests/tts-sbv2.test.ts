@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sbv2Engine, speechRateToSbv2Length } from "@/services/tts-sbv2";
+import {
+  SBV2_METADATA_TIMEOUT_MS,
+  SBV2_SYNTHESIS_TIMEOUT_MS,
+  sbv2Engine,
+  speechRateToSbv2Length,
+} from "@/services/tts-sbv2";
 
 describe("tts-sbv2", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -39,5 +45,42 @@ describe("tts-sbv2", () => {
     expect(calledUrl.searchParams.get("speaker_name")).toBe("Koharu");
     expect(calledUrl.searchParams.get("style")).toBe("Happy");
     expect(calledUrl.searchParams.get("length")).toBe("0.80");
+  });
+
+  it("times out stalled SBV2 status checks (10s) and synthesis requests (30s) while preserving external abort", async () => {
+    vi.useFakeTimers();
+
+    const abortAwareFetch = vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true }
+          );
+        })
+    );
+
+    // 1. Metadata / status timeout (10s) -> returns false
+    const statusPromise = sbv2Engine.checkStatus();
+    await vi.advanceTimersByTimeAsync(SBV2_METADATA_TIMEOUT_MS);
+    await expect(statusPromise).resolves.toBe(false);
+
+    // 2. Synthesis timeout (30s) -> rejects with timeout error
+    const synthPromise = sbv2Engine.synthesize("テスト", "0:Speaker:Neutral");
+    const synthAssertion = expect(synthPromise).rejects.toThrow(/SBV2 synthesis timed out after 30s/);
+    await vi.advanceTimersByTimeAsync(SBV2_SYNTHESIS_TIMEOUT_MS);
+    await synthAssertion;
+
+    // 3. External caller abort still rejects immediately as AbortError (not timeout)
+    const external = new AbortController();
+    const abortedPromise = sbv2Engine.synthesize("テスト", "0:Speaker:Neutral", {
+      signal: external.signal,
+    });
+    const abortAssertion = expect(abortedPromise).rejects.toThrow("Aborted");
+    external.abort();
+    await abortAssertion;
+
+    expect(abortAwareFetch).toHaveBeenCalledTimes(3);
   });
 });

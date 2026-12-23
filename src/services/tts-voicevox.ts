@@ -12,8 +12,13 @@ import {
   type TTSSpeaker,
   type TTSynthesisOptions,
 } from "./tts";
+import { runWithFetchTimeout } from "./tts-fetch";
 
 const VOICEVOX_BASE_URL = "http://localhost:50021";
+
+export const VOICEVOX_METADATA_TIMEOUT_MS = 10_000;
+export const VOICEVOX_SYNTHESIS_TIMEOUT_MS = 30_000;
+export const VOICEVOX_WARMUP_TIMEOUT_MS = 120_000;
 
 const inFlightSpeakerWarmups = new Map<number, Promise<void>>();
 
@@ -37,16 +42,23 @@ async function createAudioQuery(
     speaker: speakerId.toString(),
   });
 
-  const response = await fetch(
-    `${VOICEVOX_BASE_URL}/audio_query?${params.toString()}`,
-    { method: "POST", signal }
+  return runWithFetchTimeout(
+    VOICEVOX_SYNTHESIS_TIMEOUT_MS,
+    signal,
+    "VOICEVOX audio_query",
+    async (fetchSignal) => {
+      const response = await fetch(
+        `${VOICEVOX_BASE_URL}/audio_query?${params.toString()}`,
+        { method: "POST", signal: fetchSignal }
+      );
+
+      if (!response.ok) {
+        throw new Error(`VOICEVOX audio_query failed (${response.status})`);
+      }
+
+      return (await response.json()) as VoicevoxAudioQuery;
+    }
   );
-
-  if (!response.ok) {
-    throw new Error(`VOICEVOX audio_query failed (${response.status})`);
-  }
-
-  return response.json() as Promise<VoicevoxAudioQuery>;
 }
 
 async function synthesizeFromQuery(
@@ -58,21 +70,28 @@ async function synthesizeFromQuery(
     speaker: speakerId.toString(),
   });
 
-  const response = await fetch(
-    `${VOICEVOX_BASE_URL}/synthesis?${params.toString()}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(query),
-      signal,
+  return runWithFetchTimeout(
+    VOICEVOX_SYNTHESIS_TIMEOUT_MS,
+    signal,
+    "VOICEVOX synthesis",
+    async (fetchSignal) => {
+      const response = await fetch(
+        `${VOICEVOX_BASE_URL}/synthesis?${params.toString()}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(query),
+          signal: fetchSignal,
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`VOICEVOX synthesis failed (${response.status})`);
+      }
+
+      return await response.arrayBuffer();
     }
   );
-
-  if (!response.ok) {
-    throw new Error(`VOICEVOX synthesis failed (${response.status})`);
-  }
-
-  return response.arrayBuffer();
 }
 
 export const voicevoxEngine: TTSEngine = {
@@ -81,19 +100,42 @@ export const voicevoxEngine: TTSEngine = {
 
   async checkStatus(): Promise<boolean> {
     try {
-      const r = await fetch(`${VOICEVOX_BASE_URL}/version`, { method: "GET" });
-      return r.ok;
+      return await runWithFetchTimeout(
+        VOICEVOX_METADATA_TIMEOUT_MS,
+        undefined,
+        "VOICEVOX version check",
+        async (signal) => {
+          const r = await fetch(`${VOICEVOX_BASE_URL}/version`, {
+            method: "GET",
+            signal,
+          });
+          return r.ok;
+        }
+      );
     } catch {
       return false;
     }
   },
 
   async getSpeakers(): Promise<TTSSpeaker[]> {
-    const r = await fetch(`${VOICEVOX_BASE_URL}/speakers`, { method: "GET" });
-    if (!r.ok) throw new Error(`Failed to get VOICEVOX speakers (${r.status})`);
+    const raw = await runWithFetchTimeout(
+      VOICEVOX_METADATA_TIMEOUT_MS,
+      undefined,
+      "VOICEVOX speakers",
+      async (signal) => {
+        const r = await fetch(`${VOICEVOX_BASE_URL}/speakers`, {
+          method: "GET",
+          signal,
+        });
+        if (!r.ok) throw new Error(`Failed to get VOICEVOX speakers (${r.status})`);
 
-    const raw: { name: string; speaker_uuid: string; styles: { name: string; id: number }[] }[] =
-      await r.json();
+        return (await r.json()) as {
+          name: string;
+          speaker_uuid: string;
+          styles: { name: string; id: number }[];
+        }[];
+      }
+    );
 
     return raw.map((s) => ({
       name: s.name,
@@ -110,16 +152,23 @@ export const voicevoxEngine: TTSEngine = {
       speaker_uuid: speakerId,
       resource_format: "url",
     });
-    const response = await fetch(
-      `${VOICEVOX_BASE_URL}/speaker_info?${params.toString()}`,
-      { method: "GET" }
+    const info = await runWithFetchTimeout(
+      VOICEVOX_METADATA_TIMEOUT_MS,
+      undefined,
+      "VOICEVOX speaker_info",
+      async (signal) => {
+        const response = await fetch(
+          `${VOICEVOX_BASE_URL}/speaker_info?${params.toString()}`,
+          { method: "GET", signal }
+        );
+
+        if (!response.ok) {
+          throw new Error(`Failed to get VOICEVOX speaker policy (${response.status})`);
+        }
+
+        return (await response.json()) as VoicevoxSpeakerInfo;
+      }
     );
-
-    if (!response.ok) {
-      throw new Error(`Failed to get VOICEVOX speaker policy (${response.status})`);
-    }
-
-    const info: VoicevoxSpeakerInfo = await response.json();
     return info.policy?.trim() || null;
   },
 
@@ -158,24 +207,37 @@ export const voicevoxEngine: TTSEngine = {
     const warmupPromise = (async () => {
       try {
         const checkParams = new URLSearchParams({ speaker: speakerId.toString() });
-        const checkRes = await fetch(
-          `${VOICEVOX_BASE_URL}/is_initialized_speaker?${checkParams.toString()}`,
-          { method: "GET" }
-        );
-        if (checkRes.ok) {
-          const initialized = (await checkRes.json()) as unknown;
-          if (initialized === true) {
-            return;
+        const alreadyInitialized = await runWithFetchTimeout(
+          VOICEVOX_METADATA_TIMEOUT_MS,
+          undefined,
+          "VOICEVOX is_initialized_speaker",
+          async (signal) => {
+            const checkRes = await fetch(
+              `${VOICEVOX_BASE_URL}/is_initialized_speaker?${checkParams.toString()}`,
+              { method: "GET", signal }
+            );
+            if (!checkRes.ok) return false;
+            return (await checkRes.json()) === true;
           }
+        );
+        if (alreadyInitialized) {
+          return;
         }
 
         const initParams = new URLSearchParams({
           speaker: speakerId.toString(),
           skip_reinit: "true",
         });
-        await fetch(
-          `${VOICEVOX_BASE_URL}/initialize_speaker?${initParams.toString()}`,
-          { method: "POST" }
+        await runWithFetchTimeout(
+          VOICEVOX_WARMUP_TIMEOUT_MS,
+          undefined,
+          "VOICEVOX initialize_speaker",
+          async (signal) => {
+            await fetch(
+              `${VOICEVOX_BASE_URL}/initialize_speaker?${initParams.toString()}`,
+              { method: "POST", signal }
+            );
+          }
         );
       } catch {
         // Best-effort background warmup; ignore transient engine errors.
