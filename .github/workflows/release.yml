@@ -15,17 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS ARM (Apple Silicon M1+)
-          - platform: macos-14
-            args: --target aarch64-apple-darwin
-            rust_target: aarch64-apple-darwin
-            bindgen_target: aarch64-apple-darwin
-          # Linux x64
-          - platform: ubuntu-22.04
-            args: ""
-            rust_target: x86_64-unknown-linux-gnu
-            bindgen_target: x86_64-unknown-linux-gnu
-          # Windows x64
+          # Windows x64 (primary target for this fork; Linux/macOS can be re-added later)
           - platform: windows-latest
             args: ""
             rust_target: x86_64-pc-windows-msvc
