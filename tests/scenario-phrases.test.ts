@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { FREE_PRACTICE_SCENARIO, SCENARIOS } from "@/data/scenarios";
 import { SCENARIO_PHRASES } from "@/data/scenario-phrases";
+import { hasJapaneseKanaOrKanji } from "@/lib/voice-turn";
 
 const BUILT_IN_SCENARIOS = [FREE_PRACTICE_SCENARIO, ...SCENARIOS];
+
+function countChar(text: string, target: string): number {
+  let count = 0;
+  for (const ch of text) {
+    if (ch === target) count += 1;
+  }
+  return count;
+}
 
 describe("SCENARIO_PHRASES", () => {
   it("covers every built-in scenario with 8 to 10 phrases", () => {
@@ -27,7 +36,6 @@ describe("SCENARIO_PHRASES", () => {
         seenIds.add(phrase.id);
 
         expect(phrase.ja.trim().length, `${phrase.id} ja non-empty`).toBeGreaterThan(0);
-        expect(phrase.ja, `${phrase.id} must not contain romaji/Latin`).not.toMatch(/[A-Za-z]/);
         expect(
           seenJaInScenario.has(phrase.ja),
           `duplicate ja in ${scenarioId}: ${phrase.ja}`
@@ -38,6 +46,31 @@ describe("SCENARIO_PHRASES", () => {
         expect(phrase.gloss.es.trim().length, `${phrase.id} ES gloss`).toBeGreaterThan(0);
         expect(phrase.situation.trim().length, `${phrase.id} situation`).toBeGreaterThan(0);
         expect(phrase.reviewed, `${phrase.id} must start unreviewed`).toBe(false);
+      }
+    }
+  });
+
+  it("ensures every ja has kana/kanji and zero Latin letters", () => {
+    for (const phrases of Object.values(SCENARIO_PHRASES)) {
+      for (const phrase of phrases) {
+        expect(
+          hasJapaneseKanaOrKanji(phrase.ja),
+          `${phrase.id} must contain kana or kanji`
+        ).toBe(true);
+        expect(phrase.ja, `${phrase.id} must not contain Latin letters`).not.toMatch(
+          /[A-Za-z\u00C0-\u024F]/
+        );
+      }
+    }
+  });
+
+  it("ensures every gloss.es has matching counts of ¿ and ?", () => {
+    for (const phrases of Object.values(SCENARIO_PHRASES)) {
+      for (const phrase of phrases) {
+        expect(
+          countChar(phrase.gloss.es, "¿"),
+          `${phrase.id} mismatched ¿ and ? in "${phrase.gloss.es}"`
+        ).toBe(countChar(phrase.gloss.es, "?"));
       }
     }
   });
