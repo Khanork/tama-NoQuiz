@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useReducer, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,10 +13,20 @@ import { TranscriptBubbles } from "@/components/conversation/TranscriptBubbles";
 import { MessageBubble } from "@/components/conversation/MessageBubble";
 import { SpeechRateControl } from "@/components/conversation/SpeechRateControl";
 import { VoiceTranscriptReviewBar } from "@/components/conversation/VoiceTranscriptReviewBar";
+import { ConversationHintsPanel } from "@/components/conversation/ConversationHintsPanel";
 import { AudioWarningBanner } from "@/components/conversation/AudioWarningBanner";
 import { BrailleLoader } from "@/components/ui/braille-loader";
 import { shouldSubmitOnEnter } from "@/lib/ime";
 import { buildWhisperInitialPrompt } from "@/lib/whisper-prompt";
+import {
+  INITIAL_CONVERSATION_HINT_PANEL_STATE,
+  VOICE_HINT_PANEL_LIMIT,
+  canOpenConversationHints,
+  getConversationHintsForScenario,
+  hasConversationHintContent,
+  reduceConversationHintPanelState,
+  shouldShowConversationHintsPanel,
+} from "@/lib/conversation-hints";
 import { localizeScenario } from "@/data/scenarios";
 import {
   useVoiceTurnController,
@@ -61,7 +71,7 @@ import {
 import { getDueVocabulary, getShadowScript, getUserProfile, saveShadowScript } from "@/services/storage";
 import { trackVocabularyUsage } from "@/services/tools";
 import type { Message, Scenario, ScenarioRunMode, SenseiViewContext, ShadowScript, UserProfile } from "@/types";
-import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw, Square } from "lucide-react";
+import { Loader2, ArrowUp, Mic, Keyboard, LogOut, RefreshCcw, Square, Lightbulb } from "lucide-react";
 
 type InputMode = "voice" | "text";
 
@@ -93,6 +103,22 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   }>({ available: false, speakerName: "", checked: false });
   const [error, setError] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(false);
+  const [hintPanelState, dispatchHintPanel] = useReducer(
+    reduceConversationHintPanelState,
+    INITIAL_CONVERSATION_HINT_PANEL_STATE
+  );
+  const [playingHintId, setPlayingHintId] = useState<string | null>(null);
+  const playingHintIdRef = useRef<string | null>(null);
+
+  const scenarioHints = useMemo(
+    () => getConversationHintsForScenario(scenario.id, { limit: VOICE_HINT_PANEL_LIMIT }),
+    [scenario.id]
+  );
+  const scenarioObjectives = useMemo(
+    () => localizedScenario.objectives.filter((objective) => objective.trim().length > 0),
+    [localizedScenario.objectives]
+  );
+  const hasHintContent = hasConversationHintContent(scenarioHints, scenarioObjectives);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [promptDueVocab, setPromptDueVocab] = useState<PromptVocabHint[]>([]);
   const [detailsExpanded, setDetailsExpanded] = useState(!scenario.isCustom);
@@ -268,6 +294,9 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     ): Promise<{ response: string; assistantMessage: Message } | undefined> => {
       if (!text.trim()) return undefined;
 
+      dispatchHintPanel({ type: "turn-submitted" });
+      playingHintIdRef.current = null;
+      setPlayingHintId(null);
       setError(null);
       setIsLoading(true);
 
@@ -520,10 +549,62 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
     setSpeakingMessageId(null);
     setShadowScript(null);
     setDraftMessage("");
+    dispatchHintPanel({ type: "screen-reset" });
+    playingHintIdRef.current = null;
+    setPlayingHintId(null);
     sessionEndedRef.current = false;
     abortActiveTextTurn();
     void stopVoice();
   }, [abortActiveTextTurn, scenario.id, scenario.isCustom, stopVoice]);
+
+  useEffect(() => {
+    dispatchHintPanel({
+      type: "conversation-state-changed",
+      nextState: conversationState,
+    });
+    if (conversationState !== "speaking" && playingHintIdRef.current !== null) {
+      playingHintIdRef.current = null;
+      setPlayingHintId(null);
+    }
+  }, [conversationState]);
+
+  useEffect(() => {
+    if (userIsSpeaking && playingHintIdRef.current !== null) {
+      playingHintIdRef.current = null;
+      setPlayingHintId(null);
+      stopCurrentAudio();
+    }
+  }, [userIsSpeaking]);
+
+  const handleStopHintSample = useCallback(() => {
+    playingHintIdRef.current = null;
+    setPlayingHintId(null);
+    if (!interruptAI()) {
+      stopCurrentAudio();
+    }
+  }, [interruptAI]);
+
+  const handlePlayHintSample = useCallback(
+    (phraseId: string, ja: string) => {
+      if (!ttsStatus.available || !ja.trim()) return;
+      playingHintIdRef.current = phraseId;
+      setPlayingHintId(phraseId);
+      void replayMessageAudio(ja, { useVoiceTuning: false }).finally(() => {
+        if (playingHintIdRef.current === phraseId) {
+          playingHintIdRef.current = null;
+          setPlayingHintId(null);
+        }
+      });
+    },
+    [replayMessageAudio, ttsStatus.available]
+  );
+
+  const handleCloseHints = useCallback(() => {
+    if (playingHintIdRef.current !== null) {
+      handleStopHintSample();
+    }
+    dispatchHintPanel({ type: "close" });
+  }, [handleStopHintSample]);
 
   useEffect(() => {
     return () => {
@@ -744,6 +825,9 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
 
   // --- Mode switching ---
   const handleSwitchToText = useCallback(() => {
+    dispatchHintPanel({ type: "screen-reset" });
+    playingHintIdRef.current = null;
+    setPlayingHintId(null);
     abortActiveTextTurn();
     pauseVoice();
     setInputMode("text");
@@ -769,6 +853,9 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
   // --- End session ---
   const endSession = useCallback(() => {
     sessionEndedRef.current = true;
+    dispatchHintPanel({ type: "screen-reset" });
+    playingHintIdRef.current = null;
+    setPlayingHintId(null);
     abortActiveTextTurn();
     stopCurrentAudio();
     void stopVoice();
@@ -1046,6 +1133,27 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
           />
         )}
 
+        {shouldShowConversationHintsPanel({
+          isOpen: hintPanelState.isOpen,
+          conversationState,
+          hasContent: hasHintContent,
+        }) && (
+          <ConversationHintsPanel
+            objectives={scenarioObjectives}
+            hints={scenarioHints}
+            expandedHintId={hintPanelState.expandedHintId}
+            showFurigana={showFurigana}
+            ttsAvailable={ttsStatus.available}
+            playingHintId={playingHintId}
+            onTogglePhrase={(phraseId) =>
+              dispatchHintPanel({ type: "toggle-phrase", phraseId })
+            }
+            onPlaySample={handlePlayHintSample}
+            onStopSample={handleStopHintSample}
+            onClose={handleCloseHints}
+          />
+        )}
+
         {voiceInputMode === "push-to-talk" && (
           <PushToTalkControl
             active={isPushToTalkActive}
@@ -1064,6 +1172,27 @@ export function VoiceModeScreen({ scenario, onEndSession, onContextChange }: Voi
             </Button>
           )}
           <SpeechRateControl />
+          {hasHintContent && (
+            <Button
+              variant={hintPanelState.isOpen ? "secondary" : "ghost"}
+              size="sm"
+              disabled={!canOpenConversationHints(conversationState)}
+              onClick={() => {
+                if (hintPanelState.isOpen) {
+                  handleCloseHints();
+                } else {
+                  dispatchHintPanel({
+                    type: "toggle",
+                    conversationState,
+                    hasContent: hasHintContent,
+                  });
+                }
+              }}
+            >
+              <Lightbulb className="size-3.5 mr-1" />
+              {t("voiceHints.buttonLabel")}
+            </Button>
+          )}
           <Button
             variant={voiceTranscriptReviewMode === "off" ? "ghost" : "secondary"}
             size="sm"

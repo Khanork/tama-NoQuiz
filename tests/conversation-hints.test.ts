@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { I18nProvider } from "@/i18n";
+import { setAppLocale } from "@/services/app-config";
+import { ConversationHintsPanel } from "@/components/conversation/ConversationHintsPanel";
 import type { ScenarioPhrase } from "@/data/scenario-phrases";
 import {
   DEFAULT_MAX_CONVERSATION_HINTS,
@@ -11,6 +16,7 @@ import {
   shouldShowConversationHintsPanel,
 } from "@/lib/conversation-hints";
 import type { VoiceConversationState } from "@/lib/voice-turn";
+import { installMockBrowserStorage } from "./helpers/browser-env";
 
 function makePhrase(
   id: string,
@@ -267,5 +273,81 @@ describe("conversation hint panel gating and lifecycle", () => {
         hasContent: false,
       })
     ).toBe(false);
+  });
+});
+
+describe("ConversationHintsPanel rendering", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders objectives and collapsed situations without revealing Japanese until expanded", () => {
+    const env = installMockBrowserStorage();
+    setAppLocale("en");
+    const hints = getConversationHintsForScenario("restaurant", { limit: 2 });
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ConversationHintsPanel, {
+          objectives: ["Ask for a table", "Order food"],
+          hints,
+          expandedHintId: null,
+          showFurigana: true,
+          ttsAvailable: true,
+          playingHintId: null,
+          onTogglePhrase: () => {},
+          onPlaySample: () => {},
+          onStopSample: () => {},
+          onClose: () => {},
+        })
+      )
+    );
+
+    expect(collapsedHtml).toContain("Conversation hints");
+    expect(collapsedHtml).toContain("Objectives");
+    expect(collapsedHtml).toContain("Ask for a table");
+    expect(collapsedHtml).toContain("ask for a table when entering");
+    expect(collapsedHtml).not.toContain("一人です。空いていますか。");
+    expect(collapsedHtml).not.toContain("Play sample");
+    expect(collapsedHtml).toContain('aria-label="Close hints"');
+    // Does not persist any hint keys to localStorage
+    expect(Array.from(env.store.keys()).some((k) => k.includes("hint"))).toBe(false);
+  });
+
+  it("reveals Japanese text, localized gloss, and sample playback button when a phrase is expanded", () => {
+    installMockBrowserStorage();
+    setAppLocale("es");
+    const hints = getConversationHintsForScenario("restaurant", { limit: 4 });
+
+    const expandedHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ConversationHintsPanel, {
+          objectives: ["Pedir comida"],
+          hints,
+          expandedHintId: "restaurant-04",
+          showFurigana: true,
+          ttsAvailable: true,
+          playingHintId: null,
+          onTogglePhrase: () => {},
+          onPlaySample: () => {},
+          onStopSample: () => {},
+          onClose: () => {},
+        })
+      )
+    );
+
+    expect(expandedHtml).toContain("Pistas de conversación");
+    expect(expandedHtml).toContain("Objetivos");
+    expect(expandedHtml).toContain("Frases útiles");
+    expect(expandedHtml).toContain("お水をください。");
+    expect(expandedHtml).toContain("Agua, por favor.");
+    expect(expandedHtml).toContain("Escuchar ejemplo");
+    // Non-expanded rows remain collapsed without Japanese text
+    expect(expandedHtml).not.toContain("メニューを見せてください。");
   });
 });
