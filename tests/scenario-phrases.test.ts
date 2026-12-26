@@ -25,7 +25,7 @@ describe("SCENARIO_PHRASES", () => {
     }
   });
 
-  it("uses Japanese-only text, EN/ES gloss, situation, unique ids, and reviewed: false", () => {
+  it("uses valid EN/ES gloss, situation, unique ids, and reviewed: true", () => {
     const seenIds = new Set<string>();
 
     for (const [scenarioId, phrases] of Object.entries(SCENARIO_PHRASES)) {
@@ -45,7 +45,7 @@ describe("SCENARIO_PHRASES", () => {
         expect(phrase.gloss.en.trim().length, `${phrase.id} EN gloss`).toBeGreaterThan(0);
         expect(phrase.gloss.es.trim().length, `${phrase.id} ES gloss`).toBeGreaterThan(0);
         expect(phrase.situation.trim().length, `${phrase.id} situation`).toBeGreaterThan(0);
-        expect(phrase.reviewed, `${phrase.id} must start unreviewed`).toBe(false);
+        expect(phrase.reviewed, `${phrase.id} must be marked reviewed`).toBe(true);
       }
     }
   });

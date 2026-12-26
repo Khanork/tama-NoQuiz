@@ -19,7 +19,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Disculpe, ¿puede repetirlo, por favor?",
       },
       situation: "ask the other person to repeat what they said",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-02",
@@ -29,7 +29,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Podría hablar un poco más despacio?",
       },
       situation: "ask the other person to slow down",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-03",
@@ -39,7 +39,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Qué significa eso?",
       },
       situation: "ask about an unfamiliar word or phrase",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-04",
@@ -49,7 +49,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Espere un momento, por favor.",
       },
       situation: "buy a second to think before replying",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-05",
@@ -59,7 +59,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cómo se dice esto en japonés?",
       },
       situation: "ask how to express something in Japanese",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-06",
@@ -69,7 +69,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Sí, entiendo.",
       },
       situation: "confirm that you understood",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-07",
@@ -79,7 +79,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Perdón, no entendí bien.",
       },
       situation: "let your partner know you did not understand",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "free-practice-08",
@@ -89,7 +89,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Hablamos de otra cosa?",
       },
       situation: "suggest switching to a new topic",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   intro: [
@@ -101,7 +101,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Mucho gusto. Espero que nos llevemos bien.",
       },
       situation: "greet someone for the first time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-02",
@@ -111,7 +111,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cómo te llamas?",
       },
       situation: "ask for the other person's name",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-03",
@@ -121,7 +121,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿De dónde eres?",
       },
       situation: "ask where the other person is from",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-04",
@@ -131,7 +131,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Ahora estoy estudiando japonés.",
       },
       situation: "mention that you are learning Japanese",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-05",
@@ -141,7 +141,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿A qué te dedicas?",
       },
       situation: "ask about the other person's job",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-06",
@@ -151,7 +151,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Mi pasatiempo es ver películas.",
       },
       situation: "share a simple hobby",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-07",
@@ -161,7 +161,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "En mis días libres suelo salir a caminar.",
       },
       situation: "say what you do on your days off",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "intro-08",
@@ -171,7 +171,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me alegra conocerte.",
       },
       situation: "express that you are glad to meet them",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   convenience: [
@@ -183,7 +183,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Disculpe, ¿dónde está el agua?",
       },
       situation: "ask where an item is in the store",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-02",
@@ -193,7 +193,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me llevo esto, por favor.",
       },
       situation: "buy an item at the register",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-03",
@@ -203,7 +203,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Sí, caliéntelo, por favor.",
       },
       situation: "accept the clerk's offer to microwave a bento",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-04",
@@ -213,7 +213,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "No, así está bien.",
       },
       situation: "decline having your food heated up",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-05",
@@ -223,7 +223,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "No necesito bolsa.",
       },
       situation: "decline a shopping bag",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-06",
@@ -233,7 +233,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Una bolsa, por favor.",
       },
       situation: "ask for one shopping bag",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-07",
@@ -243,7 +243,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Me podría dar palillos?",
       },
       situation: "request disposable chopsticks",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "convenience-08",
@@ -253,7 +253,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo pagar con tarjeta?",
       },
       situation: "ask if card payment is accepted",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   restaurant: [
@@ -265,7 +265,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Es para una persona. ¿Hay mesa disponible?",
       },
       situation: "ask for a table when entering",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-02",
@@ -275,7 +275,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Muéstreme el menú, por favor.",
       },
       situation: "ask to look at the menu",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-03",
@@ -285,7 +285,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Qué me recomienda?",
       },
       situation: "ask for a dish recommendation",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-04",
@@ -295,7 +295,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Agua, por favor.",
       },
       situation: "ask for water",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-05",
@@ -305,7 +305,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Uno de estos, por favor.",
       },
       situation: "order a food item",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-06",
@@ -315,7 +315,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Tienen algo que no sea muy picante?",
       },
       situation: "ask for a mild dish",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-07",
@@ -325,7 +325,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Estuvo muy delicioso.",
       },
       situation: "compliment the meal",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "restaurant-08",
@@ -335,7 +335,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "La cuenta, por favor.",
       },
       situation: "ask to pay the bill",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   weather: [
@@ -347,7 +347,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Hace buen tiempo hoy, ¿verdad?",
       },
       situation: "start small talk on a pleasant day",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-02",
@@ -357,7 +357,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Hace un poco de frío hoy, ¿verdad?",
       },
       situation: "comment on chilly weather",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-03",
@@ -367,7 +367,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Hace mucho calor hoy, ¿verdad?",
       },
       situation: "comment on hot weather",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-04",
@@ -377,7 +377,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Parece que va a llover.",
       },
       situation: "remark on cloudy skies and possible rain",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-05",
@@ -387,7 +387,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Traje un paraguas.",
       },
       situation: "mention that you prepared for rain",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-06",
@@ -397,7 +397,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cree que mañana estará soleado?",
       },
       situation: "ask about tomorrow's forecast",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-07",
@@ -407,7 +407,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "La primavera es mi estación favorita.",
       },
       situation: "talk about your favorite season",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "weather-08",
@@ -417,7 +417,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Quiero ir al parque en un día cálido.",
       },
       situation: "share an outdoor plan for nice weather",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   hobbies: [
@@ -429,7 +429,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuáles son tus pasatiempos?",
       },
       situation: "ask about the other person's interests",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-02",
@@ -439,7 +439,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Mi pasatiempo es tomar fotos.",
       },
       situation: "introduce your own hobby",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-03",
@@ -449,7 +449,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Suelo ver películas en mis días libres.",
       },
       situation: "describe how you spend free time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-04",
@@ -459,7 +459,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me gusta cocinar.",
       },
       situation: "talk about an activity you enjoy",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-05",
@@ -469,7 +469,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto tiempo llevas haciéndolo?",
       },
       situation: "ask how long someone has practiced a hobby",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-06",
@@ -479,7 +479,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "A mí también me gusta eso.",
       },
       situation: "show a shared interest",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-07",
@@ -489,7 +489,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Tienes algún libro o película recomendada?",
       },
       situation: "ask for a recommendation in their hobby",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hobbies-08",
@@ -499,7 +499,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Te gustaría ir juntos alguna vez?",
       },
       situation: "suggest doing an activity together later",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   directions: [
@@ -511,7 +511,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Disculpe, ¿puedo preguntarle algo?",
       },
       situation: "politely get a passerby's attention",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-02",
@@ -521,7 +521,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Dónde está la estación?",
       },
       situation: "ask for the location of a destination",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-03",
@@ -531,7 +531,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cómo puedo llegar a este lugar?",
       },
       situation: "ask for directions while pointing to a place",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-04",
@@ -541,7 +541,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto tiempo toma caminando?",
       },
       situation: "ask about walking time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-05",
@@ -551,7 +551,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Solo tengo que seguir recto?",
       },
       situation: "confirm walking straight ahead",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-06",
@@ -561,7 +561,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Debo doblar a la derecha en la próxima esquina?",
       },
       situation: "confirm where to turn",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-07",
@@ -571,7 +571,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Está cerca de aquí?",
       },
       situation: "check if the destination is nearby",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "directions-08",
@@ -581,7 +581,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Entendido. Muchas gracias.",
       },
       situation: "confirm directions and thank the person",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   doctor: [
@@ -593,7 +593,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me siento mal desde ayer.",
       },
       situation: "explain when your symptoms started",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-02",
@@ -603,7 +603,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me duele la cabeza y tengo un poco de fiebre.",
       },
       situation: "describe a headache and fever",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-03",
@@ -613,7 +613,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Me duele la garganta.",
       },
       situation: "report a sore throat",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-04",
@@ -623,7 +623,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Tengo tos.",
       },
       situation: "report coughing",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-05",
@@ -633,7 +633,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "No tengo alergias a medicamentos.",
       },
       situation: "answer about allergies",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-06",
@@ -643,7 +643,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuándo debo tomar esta medicina?",
       },
       situation: "ask about medicine timing",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-07",
@@ -653,7 +653,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuántas veces al día debo tomarla?",
       },
       situation: "ask about daily dosage frequency",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "doctor-08",
@@ -663,7 +663,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Entendí bien. Muchas gracias.",
       },
       situation: "acknowledge the doctor's instructions",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   shopping: [
@@ -675,7 +675,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Solo estoy mirando.",
       },
       situation: "tell a clerk you are browsing",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-02",
@@ -685,7 +685,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto cuesta esto?",
       },
       situation: "ask for an item's price",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-03",
@@ -695,7 +695,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Tiene una talla un poco más grande?",
       },
       situation: "ask for a bigger size",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-04",
@@ -705,7 +705,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Tiene otros colores?",
       },
       situation: "ask about color options",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-05",
@@ -715,7 +715,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo probármelo?",
       },
       situation: "ask to try on clothing",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-06",
@@ -725,7 +725,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Parece un poco pequeño.",
       },
       situation: "comment on the fit after trying it on",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-07",
@@ -735,7 +735,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Compraré este.",
       },
       situation: "tell the clerk you want to purchase an item",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "shopping-08",
@@ -745,7 +745,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo usar tarjeta de crédito?",
       },
       situation: "ask if credit cards are accepted",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   hotel: [
@@ -757,7 +757,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Quiero hacer el check-in, por favor.",
       },
       situation: "start the check-in process at the front desk",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-02",
@@ -767,7 +767,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Tengo una reserva por dos noches desde hoy.",
       },
       situation: "give your reservation length",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-03",
@@ -777,7 +777,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿A qué hora empieza el desayuno?",
       },
       situation: "ask about breakfast hours",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-04",
@@ -787,7 +787,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿A qué hora es el check-out?",
       },
       situation: "ask about check-out time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-05",
@@ -797,7 +797,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Me puede dar la contraseña del Wi-Fi?",
       },
       situation: "ask for the internet password",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-06",
@@ -807,7 +807,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Me podría dar una toalla más?",
       },
       situation: "request an extra towel",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-07",
@@ -817,7 +817,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Podrían guardar mi equipaje?",
       },
       situation: "ask the front desk to store luggage",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "hotel-08",
@@ -827,7 +827,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Dónde está el ascensor?",
       },
       situation: "ask for the way to the elevator",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   phone: [
@@ -839,7 +839,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Hola, quisiera hacer una reservación.",
       },
       situation: "state the purpose of a reservation call",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-02",
@@ -849,7 +849,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo reservar para mañana por la noche?",
       },
       situation: "check availability for tomorrow evening",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-03",
@@ -859,7 +859,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Para dos personas, por favor.",
       },
       situation: "give the number of guests",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-04",
@@ -869,7 +869,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Podría ser a las siete?",
       },
       situation: "request a specific time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-05",
@@ -879,7 +879,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Disculpe, cuesta un poco escuchar.",
       },
       situation: "say the call audio is unclear",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-06",
@@ -889,7 +889,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Una vez más despacio, por favor.",
       },
       situation: "ask the staff to repeat slowly over the phone",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-07",
@@ -899,7 +899,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo confirmar la hora?",
       },
       situation: "double-check the booking time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "phone-08",
@@ -909,7 +909,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Muchas gracias. Hasta luego.",
       },
       situation: "end the phone call politely",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   train: [
@@ -921,7 +921,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Disculpe, ¿qué tren va a la estación de Tokio?",
       },
       situation: "ask which train to take",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-02",
@@ -931,7 +931,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿De qué andén sale?",
       },
       situation: "ask for the departure platform",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-03",
@@ -941,7 +941,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Quiero comprar dos boletos.",
       },
       situation: "buy train tickets",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-04",
@@ -951,7 +951,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Dónde debo hacer transbordo?",
       },
       situation: "ask for transfer information",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-05",
@@ -961,7 +961,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿A qué hora es el próximo tren?",
       },
       situation: "ask for the next departure time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-06",
@@ -971,7 +971,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto cuesta hasta aquí?",
       },
       situation: "ask the ticket price to a station",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-07",
@@ -981,7 +981,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo recargar mi tarjeta?",
       },
       situation: "ask about topping up a transit card",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "train-08",
@@ -991,7 +991,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto tiempo tarda el viaje?",
       },
       situation: "ask about travel time",
-      reviewed: false,
+      reviewed: true,
     },
   ],
   "post-office": [
@@ -1003,7 +1003,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Quiero enviar este paquete.",
       },
       situation: "tell the clerk you want to mail a parcel",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-02",
@@ -1013,7 +1013,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Puedo enviarlo al extranjero?",
       },
       situation: "ask about international shipping",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-03",
@@ -1023,7 +1023,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuánto cuesta el envío?",
       },
       situation: "ask for the postage cost",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-04",
@@ -1033,7 +1033,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuántos días tarda en llegar?",
       },
       situation: "ask about delivery time",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-05",
@@ -1043,7 +1043,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Cuál es el método más barato?",
       },
       situation: "ask for the lowest-cost shipping option",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-06",
@@ -1053,7 +1053,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "Tres estampillas, por favor.",
       },
       situation: "buy postage stamps",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-07",
@@ -1063,7 +1063,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿Debo escribir la dirección aquí?",
       },
       situation: "ask for help filling out the shipping form",
-      reviewed: false,
+      reviewed: true,
     },
     {
       id: "post-office-08",
@@ -1073,7 +1073,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
         es: "¿También puedo comprar una caja?",
       },
       situation: "ask to purchase a shipping box",
-      reviewed: false,
+      reviewed: true,
     },
   ],
 };

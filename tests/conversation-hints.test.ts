@@ -51,7 +51,7 @@ describe("getConversationHintsForScenario", () => {
     expect(limited.map((h) => h.id)).toEqual(["r1", "r2"]);
   });
 
-  it("skips all phrases with reviewed: false, including the default unreviewed bank", () => {
+  it("skips all phrases with reviewed: false while returning reviewed entries from the built-in bank", () => {
     const phraseBank: Record<string, ScenarioPhrase[]> = {
       weather: [
         makePhrase("w1", "今日はいい天気ですね。", false),
@@ -63,9 +63,10 @@ describe("getConversationHintsForScenario", () => {
     const hints = getConversationHintsForScenario("weather", { phraseBank });
     expect(hints.map((h) => h.id)).toEqual(["w2"]);
 
-    // All built-in entries in SCENARIO_PHRASES start with reviewed: false
-    expect(getConversationHintsForScenario("restaurant")).toEqual([]);
-    expect(getConversationHintsForScenario("intro")).toEqual([]);
+    // Built-in entries in SCENARIO_PHRASES are reviewed and capped at 5
+    const restaurantHints = getConversationHintsForScenario("restaurant");
+    expect(restaurantHints).toHaveLength(DEFAULT_MAX_CONVERSATION_HINTS);
+    expect(restaurantHints[0]?.id).toBe("restaurant-01");
   });
 
   it("deduplicates entries with identical ids or identical Japanese text", () => {
