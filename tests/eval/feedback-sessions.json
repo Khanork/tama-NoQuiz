@@ -1,0 +1,30 @@
+{
+  "description": "4 synthetic multi-turn conversation sessions covering all 28 cases from feedback-cases.json (7 learner turns per session interleaved with short neutral teacher turns).",
+  "teacherTurns": [
+    "こんにちは。どうぞ。",
+    "そうですか。",
+    "なるほど。",
+    "いいですね。",
+    "そうなんですか。",
+    "へえ、なるほど。",
+    "わかりました。"
+  ],
+  "sessions": [
+    {
+      "id": "s01",
+      "caseIds": ["c01", "w01", "w04", "c02", "w07", "w10", "w12"]
+    },
+    {
+      "id": "s02",
+      "caseIds": ["w02", "c03", "w05", "w08", "c04", "w11", "w14"]
+    },
+    {
+      "id": "s03",
+      "caseIds": ["c05", "w03", "c06", "w06", "w09", "c07", "w16"]
+    },
+    {
+      "id": "s04",
+      "caseIds": ["w15", "c08", "w13", "c09", "w17", "c10", "w18"]
+    }
+  ]
+}
