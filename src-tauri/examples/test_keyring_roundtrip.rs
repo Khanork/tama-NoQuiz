@@ -7,7 +7,7 @@
 use std::env;
 use std::process;
 
-const SERVICE: &str = "com.tama.desktop";
+const SERVICE: &str = "com.khanork.tama-noquiz";
 
 fn main() {
     let args: Vec<String> = env::args().collect();

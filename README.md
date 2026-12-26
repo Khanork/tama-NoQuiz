@@ -1,14 +1,24 @@
-# Tama Desktop
+# Tama Desktop (`tama-NoQuiz` Fork)
+
+> **Unofficial Community Fork (GPL-3.0-only)**
+>
+> This repository ([Khanork/tama-NoQuiz](https://github.com/Khanork/tama-NoQuiz)) is an unofficial community fork of **Tama Desktop v1.3.9**, originally created by **Rodolfo Alberto Lopez Terriquez** ([rodolfo-terriquez/tama-desktop](https://github.com/rodolfo-terriquez/tama-desktop)).
+>
+> **Summary of changes in this fork (since v1.3.9, 2026):**
+> - Removed the Quiz feature.
+> - Added local-first LLM streaming (SSE + sentence-level TTS), improved local Whisper model selection/reusable state/hallucination filtering, and audio/mic input selection + noise-floor monitoring.
+> - Added offline Japanese morphological analysis (Lindera + IPADIC), furigana, JMdict lookup, and Kanjium pitch-accent diagrams (including optional conversation accent practice and VOICEVOX voice tuning).
+> - Added curated in-conversation scenario hint phrases (`VoiceModeScreen`).
+> - Hardened security & data integrity (OS keyring secret storage, strict CSP, SHA-256 verified downloads, safe 7z extraction, SQLite WAL + atomic restore).
+> - Uses a separate app identifier (`com.khanork.tama-noquiz`) and custom icon so it does not overwrite the official Tama Desktop database or keychain entries.
+>
+> Please report issues with this fork in [Khanork/tama-NoQuiz/issues](https://github.com/Khanork/tama-NoQuiz/issues), not on the upstream repository.
 
 ![Tama Desktop screenshot](./tama-screen-01.png)
 
 Tama Desktop is a Japanese speaking and listening practice app for people who want more than flashcards, but still need structure.
 
 It helps you practice real conversations, repeat useful lines out loud, review vocabulary, get feedback on your mistakes, and keep your study history in one place.
-
-## Optional Managed Beta
-
-Prefer not to configure API keys or a local model? [Join the proposed $8/month managed beta](https://madebyrodolfo.com/tama/?utm_source=github&utm_medium=readme&utm_campaign=managed-beta). Tama's free local and bring-your-own-key options remain available, and joining the beta list is a reservation signal—not a charge.
 
 ## Start Here
 
@@ -179,7 +189,7 @@ The default local-model configuration expects Ollama at `http://127.0.0.1:11434/
 
 ## Download And Install
 
-Download the latest build from [Releases](https://github.com/rodolfo-terriquez/tama-desktop/releases).
+Download the latest fork build from [Releases](https://github.com/Khanork/tama-NoQuiz/releases).
 
 Choose the file for your system:
 

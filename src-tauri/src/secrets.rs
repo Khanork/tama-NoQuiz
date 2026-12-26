@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use keyring::{Entry, Error as KeyringError};
 use serde::Serialize;
 
-pub const KEYRING_SERVICE: &str = "com.tama.desktop";
+pub const KEYRING_SERVICE: &str = "com.khanork.tama-noquiz";
 
 pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "anthropic_api_key",

@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Tama",
   "version": "1.3.9",
-  "identifier": "com.tama.desktop",
+  "identifier": "com.khanork.tama-noquiz",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:5173",
