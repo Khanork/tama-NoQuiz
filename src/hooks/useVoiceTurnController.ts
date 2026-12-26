@@ -501,6 +501,7 @@ export function useVoiceTurnController({
       clearContinuationTimer();
 
       if (conversationStateRef.current === "speaking") {
+        replaySeqRef.current += 1;
         abortActiveTurn();
         stopCurrentAudio();
         setStateSync("listening");
@@ -753,7 +754,7 @@ export function useVoiceTurnController({
   }, [abortActiveTurn, resetPendingTurn, setStateSync, stopVAD]);
 
   const replayMessageAudio = useCallback(
-    async (text: string) => {
+    async (text: string, options?: { useVoiceTuning?: boolean }) => {
       const token = sessionTokenRef.current;
       const seq = ++replaySeqRef.current;
       const shouldResumeAfterReplay =
@@ -771,6 +772,7 @@ export function useVoiceTurnController({
       try {
         await speak(text, {
           onAmplitude: shouldResumeAfterReplay ? setAmplitude : undefined,
+          useVoiceTuning: options?.useVoiceTuning,
         });
         if (shouldResumeAfterReplay && sessionTokenRef.current === token && replaySeqRef.current === seq) {
           await waitEchoGuard(token);
