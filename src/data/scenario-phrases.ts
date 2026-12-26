@@ -16,7 +16,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "すみません、もう一度お願いします。",
       gloss: {
         en: "Excuse me, could you say that again?",
-        es: "Disculpe, puede repetirlo por favor?",
+        es: "Disculpe, ¿puede repetirlo, por favor?",
       },
       situation: "ask the other person to repeat what they said",
       reviewed: false,
@@ -26,7 +26,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "もう少しゆっくり話していただけますか。",
       gloss: {
         en: "Could you speak a little more slowly?",
-        es: "Podria hablar un poco mas despacio?",
+        es: "¿Podría hablar un poco más despacio?",
       },
       situation: "ask the other person to slow down",
       reviewed: false,
@@ -36,7 +36,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "それはどういう意味ですか。",
       gloss: {
         en: "What does that mean?",
-        es: "Que significa eso?",
+        es: "¿Qué significa eso?",
       },
       situation: "ask about an unfamiliar word or phrase",
       reviewed: false,
@@ -56,7 +56,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "これは日本語で何と言いますか。",
       gloss: {
         en: "How do you say that in Japanese?",
-        es: "Como se dice esto en japones?",
+        es: "¿Cómo se dice esto en japonés?",
       },
       situation: "ask how to express something in Japanese",
       reviewed: false,
@@ -66,7 +66,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "はい、わかりました。",
       gloss: {
         en: "Yes, I understand.",
-        es: "Si, entiendo.",
+        es: "Sí, entiendo.",
       },
       situation: "confirm that you understood",
       reviewed: false,
@@ -76,7 +76,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "すみません、よくわかりませんでした。",
       gloss: {
         en: "Sorry, I did not quite understand.",
-        es: "Perdon, no entendi bien.",
+        es: "Perdón, no entendí bien.",
       },
       situation: "let your partner know you did not understand",
       reviewed: false,
@@ -86,7 +86,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ほかの話をしませんか。",
       gloss: {
         en: "Shall we talk about something else?",
-        es: "Hablamos de otra cosa?",
+        es: "¿Hablamos de otra cosa?",
       },
       situation: "suggest switching to a new topic",
       reviewed: false,
@@ -108,7 +108,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "お名前は何ですか。",
       gloss: {
         en: "What is your name?",
-        es: "Como te llamas?",
+        es: "¿Cómo te llamas?",
       },
       situation: "ask for the other person's name",
       reviewed: false,
@@ -118,7 +118,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "どちらのご出身ですか。",
       gloss: {
         en: "Where are you from?",
-        es: "De donde eres?",
+        es: "¿De dónde eres?",
       },
       situation: "ask where the other person is from",
       reviewed: false,
@@ -128,7 +128,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "今、日本語を勉強しています。",
       gloss: {
         en: "I am studying Japanese right now.",
-        es: "Ahora estoy estudiando japones.",
+        es: "Ahora estoy estudiando japonés.",
       },
       situation: "mention that you are learning Japanese",
       reviewed: false,
@@ -138,7 +138,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "お仕事は何をしていますか。",
       gloss: {
         en: "What do you do for work?",
-        es: "A que te dedicas?",
+        es: "¿A qué te dedicas?",
       },
       situation: "ask about the other person's job",
       reviewed: false,
@@ -148,7 +148,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "趣味は映画を見ることです。",
       gloss: {
         en: "My hobby is watching movies.",
-        es: "Mi pasatiempo es ver peliculas.",
+        es: "Mi pasatiempo es ver películas.",
       },
       situation: "share a simple hobby",
       reviewed: false,
@@ -158,7 +158,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "休みの日はよく散歩します。",
       gloss: {
         en: "On my days off, I often go for a walk.",
-        es: "En mis dias libres suelo salir a caminar.",
+        es: "En mis días libres suelo salir a caminar.",
       },
       situation: "say what you do on your days off",
       reviewed: false,
@@ -180,7 +180,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "すみません、お水はどこにありますか。",
       gloss: {
         en: "Excuse me, where is the water?",
-        es: "Disculpe, donde esta el agua?",
+        es: "Disculpe, ¿dónde está el agua?",
       },
       situation: "ask where an item is in the store",
       reviewed: false,
@@ -200,7 +200,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "はい、温めてください。",
       gloss: {
         en: "Yes, please heat it up.",
-        es: "Si, calientelo por favor.",
+        es: "Sí, caliéntelo, por favor.",
       },
       situation: "accept the clerk's offer to microwave a bento",
       reviewed: false,
@@ -210,7 +210,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "いいえ、そのままで大丈夫です。",
       gloss: {
         en: "No, it is fine as it is.",
-        es: "No, asi esta bien.",
+        es: "No, así está bien.",
       },
       situation: "decline having your food heated up",
       reviewed: false,
@@ -240,7 +240,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "お箸をいただけますか。",
       gloss: {
         en: "Could I have chopsticks?",
-        es: "Me podria dar palillos?",
+        es: "¿Me podría dar palillos?",
       },
       situation: "request disposable chopsticks",
       reviewed: false,
@@ -250,7 +250,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "カードで払えますか。",
       gloss: {
         en: "Can I pay by card?",
-        es: "Puedo pagar con tarjeta?",
+        es: "¿Puedo pagar con tarjeta?",
       },
       situation: "ask if card payment is accepted",
       reviewed: false,
@@ -262,7 +262,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "一人です。空いていますか。",
       gloss: {
         en: "Just one person. Do you have a seat?",
-        es: "Es para una persona. Hay mesa disponible?",
+        es: "Es para una persona. ¿Hay mesa disponible?",
       },
       situation: "ask for a table when entering",
       reviewed: false,
@@ -272,7 +272,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "メニューを見せてください。",
       gloss: {
         en: "Please show me the menu.",
-        es: "Muestreme el menu, por favor.",
+        es: "Muéstreme el menú, por favor.",
       },
       situation: "ask to look at the menu",
       reviewed: false,
@@ -282,7 +282,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "おすすめは何ですか。",
       gloss: {
         en: "What do you recommend?",
-        es: "Que me recomienda?",
+        es: "¿Qué me recomienda?",
       },
       situation: "ask for a dish recommendation",
       reviewed: false,
@@ -312,7 +312,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "あまり辛くないものはありますか。",
       gloss: {
         en: "Do you have something that is not too spicy?",
-        es: "Tienen algo que no sea muy picante?",
+        es: "¿Tienen algo que no sea muy picante?",
       },
       situation: "ask for a mild dish",
       reviewed: false,
@@ -344,7 +344,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "今日はいい天気ですね。",
       gloss: {
         en: "The weather is nice today, isn't it?",
-        es: "Hace buen tiempo hoy, verdad?",
+        es: "Hace buen tiempo hoy, ¿verdad?",
       },
       situation: "start small talk on a pleasant day",
       reviewed: false,
@@ -354,7 +354,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "今日はちょっと寒いですね。",
       gloss: {
         en: "It is a little cold today, isn't it?",
-        es: "Hace un poco de frio hoy, verdad?",
+        es: "Hace un poco de frío hoy, ¿verdad?",
       },
       situation: "comment on chilly weather",
       reviewed: false,
@@ -364,7 +364,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "今日はとても暑いですね。",
       gloss: {
         en: "It is very hot today, isn't it?",
-        es: "Hace mucho calor hoy, verdad?",
+        es: "Hace mucho calor hoy, ¿verdad?",
       },
       situation: "comment on hot weather",
       reviewed: false,
@@ -394,7 +394,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "明日は晴れると思いますか。",
       gloss: {
         en: "Do you think it will be sunny tomorrow?",
-        es: "Cree que manana estara soleado?",
+        es: "¿Cree que mañana estará soleado?",
       },
       situation: "ask about tomorrow's forecast",
       reviewed: false,
@@ -404,7 +404,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "春が一番好きです。",
       gloss: {
         en: "I like spring the best.",
-        es: "La primavera es mi estacion favorita.",
+        es: "La primavera es mi estación favorita.",
       },
       situation: "talk about your favorite season",
       reviewed: false,
@@ -414,7 +414,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "暖かい日に公園へ行きたいです。",
       gloss: {
         en: "I want to go to the park on a warm day.",
-        es: "Quiero ir al parque en un dia calido.",
+        es: "Quiero ir al parque en un día cálido.",
       },
       situation: "share an outdoor plan for nice weather",
       reviewed: false,
@@ -426,7 +426,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "趣味は何ですか。",
       gloss: {
         en: "What are your hobbies?",
-        es: "Cuales son tus pasatiempos?",
+        es: "¿Cuáles son tus pasatiempos?",
       },
       situation: "ask about the other person's interests",
       reviewed: false,
@@ -446,7 +446,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "休みの日はよく映画を見ます。",
       gloss: {
         en: "I often watch movies on my days off.",
-        es: "Suelo ver peliculas en mis dias libres.",
+        es: "Suelo ver películas en mis días libres.",
       },
       situation: "describe how you spend free time",
       reviewed: false,
@@ -466,7 +466,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "どのくらい続けていますか。",
       gloss: {
         en: "How long have you been doing it?",
-        es: "Cuanto tiempo llevas haciendolo?",
+        es: "¿Cuánto tiempo llevas haciéndolo?",
       },
       situation: "ask how long someone has practiced a hobby",
       reviewed: false,
@@ -476,7 +476,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "私もそれが好きです。",
       gloss: {
         en: "I like that too.",
-        es: "A mi tambien me gusta eso.",
+        es: "A mí también me gusta eso.",
       },
       situation: "show a shared interest",
       reviewed: false,
@@ -486,7 +486,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "おすすめの本や映画はありますか。",
       gloss: {
         en: "Do you have any recommended books or movies?",
-        es: "Tienes algun libro o pelicula recomendada?",
+        es: "¿Tienes algún libro o película recomendada?",
       },
       situation: "ask for a recommendation in their hobby",
       reviewed: false,
@@ -496,7 +496,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "今度一緒に行きませんか。",
       gloss: {
         en: "Would you like to go together sometime?",
-        es: "Te gustaria ir juntos alguna vez?",
+        es: "¿Te gustaría ir juntos alguna vez?",
       },
       situation: "suggest doing an activity together later",
       reviewed: false,
@@ -508,7 +508,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "すみません、ちょっとお聞きしてもいいですか。",
       gloss: {
         en: "Excuse me, may I ask you something?",
-        es: "Disculpe, puedo preguntarle algo?",
+        es: "Disculpe, ¿puedo preguntarle algo?",
       },
       situation: "politely get a passerby's attention",
       reviewed: false,
@@ -518,7 +518,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "駅はどこですか。",
       gloss: {
         en: "Where is the station?",
-        es: "Donde esta la estacion?",
+        es: "¿Dónde está la estación?",
       },
       situation: "ask for the location of a destination",
       reviewed: false,
@@ -528,7 +528,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ここへはどう行けばいいですか。",
       gloss: {
         en: "How do I get to this place?",
-        es: "Como puedo llegar a este lugar?",
+        es: "¿Cómo puedo llegar a este lugar?",
       },
       situation: "ask for directions while pointing to a place",
       reviewed: false,
@@ -538,7 +538,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "歩いてどのくらいかかりますか。",
       gloss: {
         en: "How long does it take on foot?",
-        es: "Cuanto tiempo toma caminando?",
+        es: "¿Cuánto tiempo toma caminando?",
       },
       situation: "ask about walking time",
       reviewed: false,
@@ -548,7 +548,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "まっすぐ行けばいいですか。",
       gloss: {
         en: "Should I just go straight?",
-        es: "Solo tengo que seguir recto?",
+        es: "¿Solo tengo que seguir recto?",
       },
       situation: "confirm walking straight ahead",
       reviewed: false,
@@ -558,7 +558,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "次の角を右に曲がればいいですか。",
       gloss: {
         en: "Should I turn right at the next corner?",
-        es: "Debo doblar a la derecha en la proxima esquina?",
+        es: "¿Debo doblar a la derecha en la próxima esquina?",
       },
       situation: "confirm where to turn",
       reviewed: false,
@@ -640,7 +640,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "この薬はいつ飲めばいいですか。",
       gloss: {
         en: "When should I take this medicine?",
-        es: "Cuando debo tomar esta medicina?",
+        es: "¿Cuándo debo tomar esta medicina?",
       },
       situation: "ask about medicine timing",
       reviewed: false,
@@ -650,7 +650,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "一日に何回飲めばいいですか。",
       gloss: {
         en: "How many times a day should I take it?",
-        es: "Cuantas veces al dia debo tomarla?",
+        es: "¿Cuántas veces al día debo tomarla?",
       },
       situation: "ask about daily dosage frequency",
       reviewed: false,
@@ -660,7 +660,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "よくわかりました。ありがとうございます。",
       gloss: {
         en: "I understand clearly. Thank you.",
-        es: "Entendi bien. Muchas gracias.",
+        es: "Entendí bien. Muchas gracias.",
       },
       situation: "acknowledge the doctor's instructions",
       reviewed: false,
@@ -682,7 +682,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "これはいくらですか。",
       gloss: {
         en: "How much is this?",
-        es: "Cuanto cuesta esto?",
+        es: "¿Cuánto cuesta esto?",
       },
       situation: "ask for an item's price",
       reviewed: false,
@@ -692,7 +692,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "もう少し大きいサイズはありますか。",
       gloss: {
         en: "Do you have a slightly larger size?",
-        es: "Tiene una talla un poco mas grande?",
+        es: "¿Tiene una talla un poco más grande?",
       },
       situation: "ask for a bigger size",
       reviewed: false,
@@ -702,7 +702,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ほかの色はありますか。",
       gloss: {
         en: "Do you have other colors?",
-        es: "Tiene otros colores?",
+        es: "¿Tiene otros colores?",
       },
       situation: "ask about color options",
       reviewed: false,
@@ -712,7 +712,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "着てみてもいいですか。",
       gloss: {
         en: "May I try this on?",
-        es: "Puedo probarmelo?",
+        es: "¿Puedo probármelo?",
       },
       situation: "ask to try on clothing",
       reviewed: false,
@@ -722,7 +722,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "少し小さいみたいです。",
       gloss: {
         en: "It seems a little small.",
-        es: "Parece un poco pequeno.",
+        es: "Parece un poco pequeño.",
       },
       situation: "comment on the fit after trying it on",
       reviewed: false,
@@ -732,7 +732,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "これを買います。",
       gloss: {
         en: "I will buy this one.",
-        es: "Comprare este.",
+        es: "Compraré este.",
       },
       situation: "tell the clerk you want to purchase an item",
       reviewed: false,
@@ -742,7 +742,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "クレジットカードは使えますか。",
       gloss: {
         en: "Can I use a credit card?",
-        es: "Puedo usar tarjeta de credito?",
+        es: "¿Puedo usar tarjeta de crédito?",
       },
       situation: "ask if credit cards are accepted",
       reviewed: false,
@@ -774,7 +774,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "朝ごはんは何時からですか。",
       gloss: {
         en: "What time does breakfast start?",
-        es: "A que hora empieza el desayuno?",
+        es: "¿A qué hora empieza el desayuno?",
       },
       situation: "ask about breakfast hours",
       reviewed: false,
@@ -784,7 +784,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "チェックアウトは何時ですか。",
       gloss: {
         en: "What time is check-out?",
-        es: "A que hora es el check-out?",
+        es: "¿A qué hora es el check-out?",
       },
       situation: "ask about check-out time",
       reviewed: false,
@@ -794,7 +794,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ワイファイのパスワードを教えてください。",
       gloss: {
         en: "Please tell me the Wi-Fi password.",
-        es: "Me puede dar la contrasena del Wi-Fi?",
+        es: "¿Me puede dar la contraseña del Wi-Fi?",
       },
       situation: "ask for the internet password",
       reviewed: false,
@@ -804,7 +804,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "タオルをもう一枚いただけますか。",
       gloss: {
         en: "Could I have one more towel?",
-        es: "Me podria dar una toalla mas?",
+        es: "¿Me podría dar una toalla más?",
       },
       situation: "request an extra towel",
       reviewed: false,
@@ -814,7 +814,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "荷物を預かってもらえますか。",
       gloss: {
         en: "Could you hold my luggage?",
-        es: "Podrian guardar mi equipaje?",
+        es: "¿Podrían guardar mi equipaje?",
       },
       situation: "ask the front desk to store luggage",
       reviewed: false,
@@ -824,7 +824,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "エレベーターはどこですか。",
       gloss: {
         en: "Where is the elevator?",
-        es: "Donde esta el ascensor?",
+        es: "¿Dónde está el ascensor?",
       },
       situation: "ask for the way to the elevator",
       reviewed: false,
@@ -836,7 +836,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "もしもし、予約をお願いしたいのですが。",
       gloss: {
         en: "Hello, I would like to make a reservation.",
-        es: "Hola, quisiera hacer una reservacion.",
+        es: "Hola, quisiera hacer una reservación.",
       },
       situation: "state the purpose of a reservation call",
       reviewed: false,
@@ -846,7 +846,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "明日の夜、予約できますか。",
       gloss: {
         en: "Can I make a reservation for tomorrow evening?",
-        es: "Puedo reservar para manana por la noche?",
+        es: "¿Puedo reservar para mañana por la noche?",
       },
       situation: "check availability for tomorrow evening",
       reviewed: false,
@@ -866,7 +866,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "七時にお願いできますか。",
       gloss: {
         en: "Could we book for seven o'clock?",
-        es: "Podria ser a las siete?",
+        es: "¿Podría ser a las siete?",
       },
       situation: "request a specific time",
       reviewed: false,
@@ -886,7 +886,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "もう一度ゆっくりお願いします。",
       gloss: {
         en: "Once more slowly, please.",
-        es: "Una vez mas despacio, por favor.",
+        es: "Una vez más despacio, por favor.",
       },
       situation: "ask the staff to repeat slowly over the phone",
       reviewed: false,
@@ -896,7 +896,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "時間を確認してもいいですか。",
       gloss: {
         en: "May I confirm the time?",
-        es: "Puedo confirmar la hora?",
+        es: "¿Puedo confirmar la hora?",
       },
       situation: "double-check the booking time",
       reviewed: false,
@@ -918,7 +918,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "すみません、東京駅へ行く電車はどれですか。",
       gloss: {
         en: "Excuse me, which train goes to Tokyo Station?",
-        es: "Disculpe, que tren va a la estacion de Tokio?",
+        es: "Disculpe, ¿qué tren va a la estación de Tokio?",
       },
       situation: "ask which train to take",
       reviewed: false,
@@ -928,7 +928,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "何番線から出ますか。",
       gloss: {
         en: "Which platform does it leave from?",
-        es: "De que anden sale?",
+        es: "¿De qué andén sale?",
       },
       situation: "ask for the departure platform",
       reviewed: false,
@@ -948,7 +948,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "どこで乗り換えればいいですか。",
       gloss: {
         en: "Where should I transfer?",
-        es: "Donde debo hacer transbordo?",
+        es: "¿Dónde debo hacer transbordo?",
       },
       situation: "ask for transfer information",
       reviewed: false,
@@ -958,7 +958,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "次の電車は何時ですか。",
       gloss: {
         en: "What time is the next train?",
-        es: "A que hora es el proximo tren?",
+        es: "¿A qué hora es el próximo tren?",
       },
       situation: "ask for the next departure time",
       reviewed: false,
@@ -968,7 +968,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ここまでいくらですか。",
       gloss: {
         en: "How much is the fare to here?",
-        es: "Cuanto cuesta hasta aqui?",
+        es: "¿Cuánto cuesta hasta aquí?",
       },
       situation: "ask the ticket price to a station",
       reviewed: false,
@@ -978,7 +978,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "カードにチャージできますか。",
       gloss: {
         en: "Can I add money to my card?",
-        es: "Puedo recargar mi tarjeta?",
+        es: "¿Puedo recargar mi tarjeta?",
       },
       situation: "ask about topping up a transit card",
       reviewed: false,
@@ -988,7 +988,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "どのくらいかかりますか。",
       gloss: {
         en: "How long does the ride take?",
-        es: "Cuanto tiempo tarda el viaje?",
+        es: "¿Cuánto tiempo tarda el viaje?",
       },
       situation: "ask about travel time",
       reviewed: false,
@@ -1010,7 +1010,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "海外へ送れますか。",
       gloss: {
         en: "Can I send it overseas?",
-        es: "Puedo enviarlo al extranjero?",
+        es: "¿Puedo enviarlo al extranjero?",
       },
       situation: "ask about international shipping",
       reviewed: false,
@@ -1020,7 +1020,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "送料はいくらですか。",
       gloss: {
         en: "How much is the shipping fee?",
-        es: "Cuanto cuesta el envio?",
+        es: "¿Cuánto cuesta el envío?",
       },
       situation: "ask for the postage cost",
       reviewed: false,
@@ -1030,7 +1030,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "届くまで何日かかりますか。",
       gloss: {
         en: "How many days will it take to arrive?",
-        es: "Cuantos dias tarda en llegar?",
+        es: "¿Cuántos días tarda en llegar?",
       },
       situation: "ask about delivery time",
       reviewed: false,
@@ -1040,7 +1040,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "一番安い方法はどれですか。",
       gloss: {
         en: "Which is the cheapest method?",
-        es: "Cual es el metodo mas barato?",
+        es: "¿Cuál es el método más barato?",
       },
       situation: "ask for the lowest-cost shipping option",
       reviewed: false,
@@ -1060,7 +1060,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "ここに住所を書けばいいですか。",
       gloss: {
         en: "Should I write the address here?",
-        es: "Debo escribir la direccion aqui?",
+        es: "¿Debo escribir la dirección aquí?",
       },
       situation: "ask for help filling out the shipping form",
       reviewed: false,
@@ -1070,7 +1070,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       ja: "箱も買えますか。",
       gloss: {
         en: "Can I also buy a box?",
-        es: "Tambien puedo comprar una caja?",
+        es: "¿También puedo comprar una caja?",
       },
       situation: "ask to purchase a shipping box",
       reviewed: false,
