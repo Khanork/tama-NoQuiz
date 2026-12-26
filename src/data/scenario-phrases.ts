@@ -53,10 +53,10 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "free-practice-05",
-      ja: "日本語で何と言いますか。",
+      ja: "これは日本語で何と言いますか。",
       gloss: {
         en: "How do you say that in Japanese?",
-        es: "Como se dice eso en japones?",
+        es: "Como se dice esto en japones?",
       },
       situation: "ask how to express something in Japanese",
       reviewed: false,
@@ -97,8 +97,8 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
       id: "intro-01",
       ja: "はじめまして。よろしくお願いします。",
       gloss: {
-        en: "Nice to meet you. Pleased to meet you.",
-        es: "Mucho gusto. Encantado de conocerte.",
+        en: "Nice to meet you. I look forward to getting to know you.",
+        es: "Mucho gusto. Espero que nos llevemos bien.",
       },
       situation: "greet someone for the first time",
       reviewed: false,
@@ -289,12 +289,12 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "restaurant-04",
-      ja: "お水を一つください。",
+      ja: "お水をください。",
       gloss: {
-        en: "One water, please.",
-        es: "Un agua, por favor.",
+        en: "Water, please.",
+        es: "Agua, por favor.",
       },
-      situation: "order a drink",
+      situation: "ask for water",
       reviewed: false,
     },
     {
@@ -555,20 +555,20 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "directions-06",
-      ja: "次の角を右に曲がりますか。",
+      ja: "次の角を右に曲がればいいですか。",
       gloss: {
-        en: "Do I turn right at the next corner?",
-        es: "Doblo a la derecha en la proxima esquina?",
+        en: "Should I turn right at the next corner?",
+        es: "Debo doblar a la derecha en la proxima esquina?",
       },
       situation: "confirm where to turn",
       reviewed: false,
     },
     {
       id: "directions-07",
-      ja: "この近くにありますか。",
+      ja: "ここから近いですか。",
       gloss: {
-        en: "Is it near here?",
-        es: "Esta cerca de aqui?",
+        en: "Is it close to here?",
+        es: "¿Está cerca de aquí?",
       },
       situation: "check if the destination is nearby",
       reviewed: false,
@@ -637,7 +637,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "doctor-06",
-      ja: "この薬はいつ飲みますか。",
+      ja: "この薬はいつ飲めばいいですか。",
       gloss: {
         en: "When should I take this medicine?",
         es: "Cuando debo tomar esta medicina?",
@@ -647,7 +647,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "doctor-07",
-      ja: "一日何回飲みますか。",
+      ja: "一日に何回飲めばいいですか。",
       gloss: {
         en: "How many times a day should I take it?",
         es: "Cuantas veces al dia debo tomarla?",
@@ -863,7 +863,7 @@ export const SCENARIO_PHRASES: Readonly<Record<string, readonly ScenarioPhrase[]
     },
     {
       id: "phone-04",
-      ja: "七時からお願いできますか。",
+      ja: "七時にお願いできますか。",
       gloss: {
         en: "Could we book for seven o'clock?",
         es: "Podria ser a las siete?",
