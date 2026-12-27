@@ -5,7 +5,7 @@ import { translateJapaneseText } from "@/services/claude";
 import { SimpleMarkdown } from "@/lib/simple-markdown";
 import { speak } from "@/services/tts";
 import { BrailleLoader } from "@/components/ui/braille-loader";
-import { Check, Copy, Languages, Volume2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, Languages, Volume2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import type { AppLocale } from "@/types";
 import type { Message } from "@/types";
@@ -37,6 +37,15 @@ export function MessageBubble({
   const translationError = translationErrors[locale];
   const targetLanguage = t(locale === "es" ? "common.spanish" : "common.english");
   const isSenseiLike = layout === "sensei-like";
+  const uncertainSpans = isUser
+    ? Array.from(
+        new Set(
+          (message.asrConfidence?.lowConfidenceSpans ?? [])
+            .map((span) => span.text.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 4)
+    : [];
 
   const handleTranslate = async (forceRetry = false) => {
     if (!forceRetry && translation) {
@@ -126,6 +135,31 @@ export function MessageBubble({
               sourceSession="conversation"
             />
           </div>
+
+          {isUser && uncertainSpans.length > 0 && (
+            <div className="mt-1.5 flex items-center justify-end gap-1.5 border-t border-primary-foreground/15 pt-1 text-[11px] text-primary-foreground/85">
+              <AlertTriangle className="size-3 shrink-0 opacity-80" />
+              <span className="truncate">
+                {t("voiceReview.uncertainSpans", {
+                  spans: uncertainSpans.join("・"),
+                })}
+              </span>
+              <button
+                type="button"
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-primary-foreground/15"
+                onClick={handleReplay}
+                disabled={isPlaying}
+                title={t("voiceReview.playReference")}
+                aria-label={t("voiceReview.playReference")}
+              >
+                {isPlaying ? (
+                  <BrailleLoader className="text-[10px]" />
+                ) : (
+                  <Volume2 className="size-3" />
+                )}
+              </button>
+            </div>
+          )}
 
           {isAssistant && (
             <>

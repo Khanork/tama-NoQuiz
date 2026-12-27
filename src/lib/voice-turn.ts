@@ -78,19 +78,35 @@ export function isMissingJapaneseScript(transcript?: string): boolean {
   return !hasJapaneseKanaOrKanji(trimmed);
 }
 
+/**
+ * Returns true only when ASR confidence indicates a genuinely unclear utterance
+ * worth interrupting the conversation for — rather than a single borderline token.
+ */
+export function isSevereLowConfidence(confidence?: AsrConfidence): boolean {
+  if (!confidence?.lowConfidence) {
+    return false;
+  }
+  return (
+    confidence.avgLogprob < -0.65 ||
+    confidence.minTokenProb < 0.22 ||
+    confidence.lowConfidenceSpans.length >= 2
+  );
+}
+
 export function shouldReviewTranscript(
   mode: VoiceTranscriptReviewMode,
   confidence?: AsrConfidence,
   accentPracticeEnabled = false,
   transcript?: string
 ): boolean {
+  // Accent practice enriches the review bar when opened, without forcing review on acceptable turns.
+  void accentPracticeEnabled;
   if (transcript !== undefined && !transcript.trim()) {
     return false;
   }
-  if (accentPracticeEnabled) return true;
   if (mode === "always") return true;
   if (mode === "low-confidence") {
-    return Boolean(confidence?.lowConfidence) || isMissingJapaneseScript(transcript);
+    return isSevereLowConfidence(confidence) || isMissingJapaneseScript(transcript);
   }
   return false;
 }

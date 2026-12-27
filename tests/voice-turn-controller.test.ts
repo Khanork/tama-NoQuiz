@@ -131,7 +131,7 @@ describe("useVoiceTurnController helpers", () => {
     expect(streak).toBe(0);
   });
 
-  it("always opens transcript review when accent practice is enabled without changing mode behavior", () => {
+  it("does not interrupt acceptable turns even when accent practice is enabled, and only blocks severe low-confidence turns", () => {
     const confident = {
       avgLogprob: -0.1,
       minTokenProb: 0.9,
@@ -139,24 +139,46 @@ describe("useVoiceTurnController helpers", () => {
       lowConfidence: false,
       lowConfidenceSpans: [],
     };
-    const uncertain = { ...confident, lowConfidence: true };
+    const mildDip = {
+      avgLogprob: -0.22,
+      minTokenProb: 0.30,
+      noSpeechProb: 0.05,
+      lowConfidence: true,
+      lowConfidenceSpans: [{ text: "を", prob: 0.30 }],
+    };
+    const severeUncertain = {
+      avgLogprob: -0.82,
+      minTokenProb: 0.24,
+      noSpeechProb: 0.1,
+      lowConfidence: true,
+      lowConfidenceSpans: [{ text: "映画", prob: 0.24 }],
+    };
+    const multiSpanUncertain = {
+      avgLogprob: -0.35,
+      minTokenProb: 0.28,
+      noSpeechProb: 0.05,
+      lowConfidence: true,
+      lowConfidenceSpans: [
+        { text: "映画", prob: 0.28 },
+        { text: "見", prob: 0.34 },
+      ],
+    };
 
-    // Default (accent practice OFF) preserves existing review mode rules
     expect(shouldReviewTranscript("off", confident)).toBe(false);
-    expect(shouldReviewTranscript("off", uncertain)).toBe(false);
+    expect(shouldReviewTranscript("off", severeUncertain)).toBe(false);
     expect(shouldReviewTranscript("low-confidence", confident)).toBe(false);
-    expect(shouldReviewTranscript("low-confidence", uncertain)).toBe(true);
+    expect(shouldReviewTranscript("low-confidence", mildDip)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", severeUncertain)).toBe(true);
+    expect(shouldReviewTranscript("low-confidence", multiSpanUncertain)).toBe(true);
     expect(shouldReviewTranscript("always", confident)).toBe(true);
 
-    // Accent practice ON forces review for every spoken turn
-    expect(shouldReviewTranscript("off", confident, true)).toBe(true);
-    expect(shouldReviewTranscript("off", undefined, true)).toBe(true);
-    expect(shouldReviewTranscript("low-confidence", confident, true)).toBe(true);
+    // Accent practice ON no longer forces blocking review on acceptable turns
+    expect(shouldReviewTranscript("off", confident, true)).toBe(false);
+    expect(shouldReviewTranscript("off", undefined, true)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", confident, true)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", mildDip, true)).toBe(false);
+    expect(shouldReviewTranscript("low-confidence", severeUncertain, true)).toBe(true);
     expect(shouldReviewTranscript("always", confident, true)).toBe(true);
-
-    // Turning it back OFF restores the original mode behavior
-    expect(shouldReviewTranscript("off", confident, false)).toBe(false);
-    expect(shouldReviewTranscript("low-confidence", confident, false)).toBe(false);
   });
 
   it("treats non-empty transcripts without kana/kanji (Romaji) like low-confidence while preserving off and empty behavior", () => {
@@ -191,7 +213,14 @@ describe("useVoiceTurnController helpers", () => {
 
     // Normal Japanese: follows normal confidence rules across all modes
     expect(shouldReviewTranscript("low-confidence", confident, false, japanese)).toBe(false);
-    expect(shouldReviewTranscript("low-confidence", { ...confident, lowConfidence: true }, false, japanese)).toBe(true);
+    expect(
+      shouldReviewTranscript(
+        "low-confidence",
+        { ...confident, avgLogprob: -0.8, lowConfidence: true },
+        false,
+        japanese
+      )
+    ).toBe(true);
     expect(shouldReviewTranscript("always", confident, false, japanese)).toBe(true);
     expect(shouldReviewTranscript("off", confident, false, japanese)).toBe(false);
 
