@@ -226,19 +226,155 @@ async function getDictionaryReadingsForSurface(
   }
 }
 
+const FULLWIDTH_DIGITS_REGEX = /[０-９]/g;
+const PURE_DIGITS_REGEX = /^[0-9]+$/;
+
+const NATIVE_TSU_STEMS: Record<number, string> = {
+  1: "ひと",
+  2: "ふた",
+  3: "みっ",
+  4: "よっ",
+  5: "いつ",
+  6: "むっ",
+  7: "なな",
+  8: "やっ",
+  9: "ここの",
+};
+
+function toAsciiDigits(text: string): string {
+  return text.replace(FULLWIDTH_DIGITS_REGEX, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
+  );
+}
+
+function japaneseSmallNumberToKana(n: number): string {
+  if (n <= 0 || n >= 10000) return "";
+  const ones = ["", "いち", "に", "さん", "よん", "ご", "ろく", "なな", "はち", "きゅう"];
+  const hundreds = [
+    "",
+    "ひゃく",
+    "にひゃく",
+    "さんびゃく",
+    "よんひゃく",
+    "ごひゃく",
+    "ろっぴゃく",
+    "ななひゃく",
+    "はっぴゃく",
+    "きゅうひゃく",
+  ];
+  const thousands = [
+    "",
+    "せん",
+    "にせん",
+    "さんぜん",
+    "よんせん",
+    "ごせん",
+    "ろくせん",
+    "ななせん",
+    "はっせん",
+    "きゅうせん",
+  ];
+
+  const th = Math.floor(n / 1000);
+  const hu = Math.floor((n % 1000) / 100);
+  const te = Math.floor((n % 100) / 10);
+  const on = n % 10;
+
+  let out = "";
+  if (th > 0) out += thousands[th];
+  if (hu > 0) out += hundreds[hu];
+  if (te > 0) out += (te === 1 ? "" : ones[te]) + "じゅう";
+  if (on > 0) out += ones[on];
+  return out;
+}
+
+export function arabicIntegerToJapaneseReadings(
+  rawDigits: string,
+  nextSurface?: string
+): string[] {
+  const ascii = toAsciiDigits(rawDigits.trim());
+  if (!PURE_DIGITS_REGEX.test(ascii) || ascii.length > 8) {
+    return [];
+  }
+  const value = Number.parseInt(ascii, 10);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 99_999_999) {
+    return [];
+  }
+
+  const readings = new Set<string>();
+
+  if (value === 0) {
+    readings.add("ぜろ");
+    readings.add("れい");
+    return Array.from(readings);
+  }
+
+  if (nextSurface === "つ" && value >= 1 && value <= 9) {
+    readings.add(NATIVE_TSU_STEMS[value]);
+  }
+  if (nextSurface === "人") {
+    if (value === 1) readings.add("ひと");
+    if (value === 2) readings.add("ふた");
+  }
+  if (value === 4) {
+    readings.add("よん");
+    readings.add("し");
+    readings.add("よ");
+  } else if (value === 7) {
+    readings.add("なな");
+    readings.add("しち");
+  } else if (value === 9) {
+    readings.add("きゅう");
+    readings.add("く");
+  } else if (value === 10 && nextSurface === "つ") {
+    readings.add("とお");
+  }
+
+  const man = Math.floor(value / 10000);
+  const rem = value % 10000;
+  let standard = "";
+  if (man > 0) {
+    standard += (man === 1 ? "いち" : japaneseSmallNumberToKana(man)) + "まん";
+  }
+  if (rem > 0) {
+    standard += japaneseSmallNumberToKana(rem);
+  }
+  if (standard) {
+    readings.add(standard);
+  }
+
+  return Array.from(readings);
+}
+
 async function getValidTokenReadings(
   token: JapaneseToken,
   lookupFn: ((
     query: string,
     options?: { readingHint?: string; limit?: number }
   ) => Promise<DictionaryEntry[]>) | null,
-  useCache: boolean
+  useCache: boolean,
+  nextToken?: JapaneseToken
 ): Promise<string[]> {
   const readings = new Set<string>();
 
   const primary = normalizeShadowText(token.reading ?? token.surface);
   if (primary) {
     readings.add(primary);
+  }
+
+  const asciiSurface = toAsciiDigits(token.surface);
+  if (PURE_DIGITS_REGEX.test(asciiSurface)) {
+    for (const numReading of arabicIntegerToJapaneseReadings(asciiSurface, nextToken?.surface)) {
+      readings.add(numReading);
+    }
+  } else {
+    const tsuMatch = asciiSurface.match(/^([0-9]+)つ$/);
+    if (tsuMatch) {
+      const n = Number.parseInt(tsuMatch[1], 10);
+      if (NATIVE_TSU_STEMS[n]) {
+        readings.add(`${NATIVE_TSU_STEMS[n]}つ`);
+      }
+    }
   }
 
   const builtIn = COMMON_READING_VARIANTS[token.surface];
@@ -367,8 +503,8 @@ export async function compareShadowAttemptByKana(
     const expectedTokenReadings =
       expectedAnalysis.tokens.length > 0
         ? await Promise.all(
-            expectedAnalysis.tokens.map((token) =>
-              getValidTokenReadings(token, lookupFn, useCache)
+            expectedAnalysis.tokens.map((token, idx) =>
+              getValidTokenReadings(token, lookupFn, useCache, expectedAnalysis.tokens[idx + 1])
             )
           )
         : [[normalizeShadowText(expectedAnalysis.hiragana || expectedText)]];
@@ -376,8 +512,8 @@ export async function compareShadowAttemptByKana(
     const transcriptTokenReadings =
       transcriptAnalysis.tokens.length > 0
         ? await Promise.all(
-            transcriptAnalysis.tokens.map((token) =>
-              getValidTokenReadings(token, lookupFn, useCache)
+            transcriptAnalysis.tokens.map((token, idx) =>
+              getValidTokenReadings(token, lookupFn, useCache, transcriptAnalysis.tokens[idx + 1])
             )
           )
         : [[normalizeShadowText(transcriptAnalysis.hiragana || transcript)]];

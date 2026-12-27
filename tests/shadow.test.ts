@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  arabicIntegerToJapaneseReadings,
   buildShadowSessionMessages,
   compareShadowAttempt,
   compareShadowAttemptByKana,
@@ -319,5 +320,77 @@ describe("shadow.ts", () => {
     expect(recovered.result).toBe("close");
     expect(recovered.similarity).toBe(1);
     expect(await normalizeShadowToKana("コーヒー！", failingDeps)).toBe("こーひー");
+  });
+
+  it("matches Arabic numerals against kanji/kana readings in Shadow grading", async () => {
+    expect(arabicIntegerToJapaneseReadings("100")).toContain("ひゃく");
+    expect(arabicIntegerToJapaneseReadings("３００")).toContain("さんびゃく");
+    expect(arabicIntegerToJapaneseReadings("600")).toContain("ろっぴゃく");
+    expect(arabicIntegerToJapaneseReadings("800")).toContain("はっぴゃく");
+    expect(arabicIntegerToJapaneseReadings("1500")).toContain("せんごひゃく");
+    expect(arabicIntegerToJapaneseReadings("1", "つ")).toContain("ひと");
+    expect(arabicIntegerToJapaneseReadings("0")).toEqual(["ぜろ", "れい"]);
+    expect(arabicIntegerToJapaneseReadings("abc")).toEqual([]);
+
+    const mockAnalyses: Record<string, JapaneseAnalysis> = {
+      "お茶、1つ、100円です": makeAnalysis("お茶、1つ、100円です", [
+        makeToken("お", "お", { pos: "接頭詞" }),
+        makeToken("茶", "ちゃ"),
+        makeToken("、", "、", { pos: "記号", is_japanese: false }),
+        makeToken("1", null, { is_japanese: false }),
+        makeToken("つ", "つ"),
+        makeToken("、", "、", { pos: "記号", is_japanese: false }),
+        makeToken("100", null, { is_japanese: false }),
+        makeToken("円", "えん"),
+        makeToken("です", "です", { pos: "助動詞" }),
+      ]),
+      "お茶、一つ、百円です": makeAnalysis("お茶、一つ、百円です", [
+        makeToken("お", "お", { pos: "接頭詞" }),
+        makeToken("茶", "ちゃ"),
+        makeToken("、", "、", { pos: "記号", is_japanese: false }),
+        makeToken("一つ", "ひとつ"),
+        makeToken("、", "、", { pos: "記号", is_japanese: false }),
+        makeToken("百", "ひゃく"),
+        makeToken("円", "えん"),
+        makeToken("です", "です", { pos: "助動詞" }),
+      ]),
+      "お茶、ありがとう。": makeAnalysis("お茶、ありがとう。", [
+        makeToken("お", "お", { pos: "接頭詞" }),
+        makeToken("茶", "ちゃ"),
+        makeToken("、", "、", { pos: "記号", is_japanese: false }),
+        makeToken("ありがとう", "ありがとう"),
+        makeToken("。", "。", { pos: "記号", is_japanese: false }),
+      ]),
+    };
+
+    const deps: ShadowKanaDeps = {
+      isTauri: () => true,
+      analyzeText: async (text) =>
+        mockAnalyses[text] ?? makeAnalysis(text, [makeToken(text, normalizeShadowText(text))]),
+      lookupDictionary: async () => [],
+    };
+
+    const kanjiMatch = await compareShadowAttemptByKana(
+      "お茶、1つ、100円です",
+      "お茶、一つ、百円です",
+      deps
+    );
+    expect(kanjiMatch.result).toBe("close");
+    expect(kanjiMatch.similarity).toBe(1);
+
+    const kanaMatch = await compareShadowAttemptByKana(
+      "お茶、1つ、100円です",
+      "おちゃひとつひゃくえんです",
+      deps
+    );
+    expect(kanaMatch.result).toBe("close");
+    expect(kanaMatch.similarity).toBe(1);
+
+    const wrongLine = await compareShadowAttemptByKana(
+      "お茶、1つ、100円です",
+      "お茶、ありがとう。",
+      deps
+    );
+    expect(wrongLine.result).toBe("off");
   });
 });
