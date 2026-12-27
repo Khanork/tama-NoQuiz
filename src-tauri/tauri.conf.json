@@ -59,5 +59,13 @@
         "depends": []
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Khanork/tama-NoQuiz/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk0MEFDQzgzNTFBMEJGQTkKUldTcHY2QlJnOHdLbEpiM0VYQ3RiSlNTcDI3N0FqWmRtSHYydHRHV0IyVUxpbVNJelY5UXVVdGQK"
+    }
   }
 }
