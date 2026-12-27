@@ -1,6 +1,7 @@
 mod db;
 pub mod downloads;
 pub mod japanese;
+pub mod reazon;
 mod secrets;
 mod tts_manager;
 mod voice_debug;
