@@ -54,9 +54,11 @@ This distribution includes or relies on the following third-party components and
    - License: MIT
    - Source: https://github.com/snakers4/silero-vad
 
-5. whisper.cpp / whisper-rs
+5. whisper.cpp / whisper-rs & ReazonSpeech-k2-v2 (optional local STT models)
    - whisper.cpp License: MIT (https://github.com/ggml-org/whisper.cpp)
    - whisper-rs License: Unlicense (https://github.com/tazz4843/whisper-rs)
+   - ReazonSpeech-k2-v2 License: Apache License 2.0 (https://huggingface.co/reazon-research/reazonspeech-k2-v2)
+     Copyright Reazon Human Interaction Lab (Reazon Holdings, Inc.). Downloaded on demand by the user.
 
 6. VOICEVOX (optional local TTS engine & voice characters)
    - Engine License: LGPL-3.0 / MIT (https://github.com/VOICEVOX/voicevox_engine)

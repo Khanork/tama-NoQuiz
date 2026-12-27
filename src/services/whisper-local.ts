@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { WhisperModelId } from "@/types";
 
 export const WHISPER_MODEL_IDS: readonly WhisperModelId[] = [
+  "reazonspeech-k2-v2",
   "base",
   "small-q5_1",
   "small",

@@ -206,49 +206,139 @@ pub fn compute_asr_confidence(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttEngineKind {
+    Whisper,
+    ReazonSpeech,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelArtifactFile {
+    pub filename: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub approx_bytes: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WhisperModelSpec {
     pub id: &'static str,
+    pub engine: SttEngineKind,
     pub label: &'static str,
+    /// File name for single-file Whisper models, or subdirectory name for multi-file models.
     pub filename: &'static str,
     pub url: &'static str,
-    /// Official Git LFS SHA-256 digest from HuggingFace `ggerganov/whisper.cpp`.
+    /// Primary SHA-256 digest (for single-file Whisper models, matches `files[0].sha256`).
     pub sha256: &'static str,
     pub approx_size_mb: u32,
+    pub files: &'static [ModelArtifactFile],
 }
+
+const REAZON_K2_V2_HYBRID_FILES: &[ModelArtifactFile] = &[
+    ModelArtifactFile {
+        filename: "encoder-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
+        sha256: "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d",
+        approx_bytes: 154_670_139,
+    },
+    ModelArtifactFile {
+        filename: "decoder-epoch-99-avg-1.onnx",
+        url: "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main/decoder-epoch-99-avg-1.onnx",
+        sha256: "58b18211ae06265466bfa17172dab574df94f76c8bcb61a3640c28ba860e4124",
+        approx_bytes: 11_767_836,
+    },
+    ModelArtifactFile {
+        filename: "joiner-epoch-99-avg-1.onnx",
+        url: "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main/joiner-epoch-99-avg-1.onnx",
+        sha256: "d38a81d1191c9ed6de6a1719503692e07e3e973e2364adde0abae5eaaded1174",
+        approx_bytes: 10_720_115,
+    },
+    ModelArtifactFile {
+        filename: "tokens.txt",
+        url: "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main/tokens.txt",
+        sha256: "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def",
+        approx_bytes: 45_754,
+    },
+];
+
+const WHISPER_BASE_FILES: &[ModelArtifactFile] = &[ModelArtifactFile {
+    filename: "ggml-base.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    approx_bytes: 147_964_211,
+}];
+
+const WHISPER_SMALL_Q5_FILES: &[ModelArtifactFile] = &[ModelArtifactFile {
+    filename: "ggml-small-q5_1.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+    sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    approx_bytes: 190_085_487,
+}];
+
+const WHISPER_SMALL_FILES: &[ModelArtifactFile] = &[ModelArtifactFile {
+    filename: "ggml-small.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    approx_bytes: 487_601_967,
+}];
+
+const WHISPER_TURBO_Q5_FILES: &[ModelArtifactFile] = &[ModelArtifactFile {
+    filename: "ggml-large-v3-turbo-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    approx_bytes: 574_041_195,
+}];
 
 pub const WHISPER_MODEL_CATALOG: &[WhisperModelSpec] = &[
     WhisperModelSpec {
+        id: "reazonspeech-k2-v2",
+        engine: SttEngineKind::ReazonSpeech,
+        label: "ReazonSpeech v2 (Japanese, ~177 MB — Recommended)",
+        filename: "reazonspeech-k2-v2",
+        url: "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
+        sha256: "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d",
+        approx_size_mb: 177,
+        files: REAZON_K2_V2_HYBRID_FILES,
+    },
+    WhisperModelSpec {
         id: "base",
+        engine: SttEngineKind::Whisper,
         label: "Base (~142 MB)",
         filename: "ggml-base.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
         sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
         approx_size_mb: 142,
+        files: WHISPER_BASE_FILES,
     },
     WhisperModelSpec {
         id: "small-q5_1",
+        engine: SttEngineKind::Whisper,
         label: "Small Q5_1 (~182 MB)",
         filename: "ggml-small-q5_1.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
         sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         approx_size_mb: 182,
+        files: WHISPER_SMALL_Q5_FILES,
     },
     WhisperModelSpec {
         id: "small",
+        engine: SttEngineKind::Whisper,
         label: "Small (~466 MB)",
         filename: "ggml-small.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
         approx_size_mb: 466,
+        files: WHISPER_SMALL_FILES,
     },
     WhisperModelSpec {
         id: "large-v3-turbo-q5_0",
+        engine: SttEngineKind::Whisper,
         label: "Large v3 Turbo Q5_0 (~547 MB)",
         filename: "ggml-large-v3-turbo-q5_0.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         approx_size_mb: 547,
+        files: WHISPER_TURBO_Q5_FILES,
     },
 ];
 
@@ -266,15 +356,38 @@ struct LoadedModelMeta {
     backend: String,
 }
 
-struct LoadedWhisper {
-    model_id: String,
-    backend: String,
-    context: WhisperContext,
-    state: WhisperState,
+enum LoadedSttEngine {
+    Whisper {
+        model_id: String,
+        backend: String,
+        context: WhisperContext,
+        state: WhisperState,
+    },
+    ReazonSpeech {
+        model_id: String,
+        backend: String,
+        recognizer: crate::reazon::ReazonRecognizer,
+    },
+}
+
+impl LoadedSttEngine {
+    fn model_id(&self) -> &str {
+        match self {
+            LoadedSttEngine::Whisper { model_id, .. }
+            | LoadedSttEngine::ReazonSpeech { model_id, .. } => model_id,
+        }
+    }
+
+    fn backend(&self) -> &str {
+        match self {
+            LoadedSttEngine::Whisper { backend, .. }
+            | LoadedSttEngine::ReazonSpeech { backend, .. } => backend,
+        }
+    }
 }
 
 pub struct WhisperModelState {
-    engine: Arc<tokio::sync::Mutex<Option<LoadedWhisper>>>,
+    engine: Arc<tokio::sync::Mutex<Option<LoadedSttEngine>>>,
     loaded_meta: Mutex<Option<LoadedModelMeta>>,
     configured_cpu_threads: Mutex<Option<u32>>,
     pub is_downloading: AtomicBool,
@@ -498,6 +611,29 @@ fn model_path_for(app: &AppHandle, spec: &WhisperModelSpec) -> Result<PathBuf, S
     Ok(models_dir(app)?.join(spec.filename))
 }
 
+fn artifact_dest_path(root: &Path, spec: &WhisperModelSpec, file: &ModelArtifactFile) -> PathBuf {
+    match spec.engine {
+        SttEngineKind::Whisper => root.join(file.filename),
+        SttEngineKind::ReazonSpeech => root.join(spec.filename).join(file.filename),
+    }
+}
+
+fn model_exists_in_dir(root: &Path, spec: &WhisperModelSpec) -> bool {
+    !spec.files.is_empty()
+        && spec
+            .files
+            .iter()
+            .all(|f| artifact_dest_path(root, spec, f).is_file())
+}
+
+fn model_size_in_dir(root: &Path, spec: &WhisperModelSpec) -> u64 {
+    spec.files
+        .iter()
+        .filter_map(|f| std::fs::metadata(artifact_dest_path(root, spec, f)).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
 fn resolve_target_spec(
     app: &AppHandle,
     model_id: Option<String>,
@@ -509,72 +645,94 @@ fn resolve_target_spec(
     }
 }
 
-/// Create a `WhisperContext` and pre-allocate a reusable `WhisperState`.
-/// On macOS uses Metal (with CPU fallback); on Windows/Linux defaults to CPU
-/// and enables Vulkan with CPU fallback only when compiled with `--features vulkan`.
-fn load_whisper_bundle(path: &Path, model_id: &str) -> Result<LoadedWhisper, String> {
-    let path_str = path
-        .to_str()
-        .ok_or_else(|| "Invalid Whisper model path".to_string())?;
+/// Create a `LoadedSttEngine` for either a Whisper `.bin` model or a multi-file
+/// ONNX ReazonSpeech model directory.
+fn load_stt_bundle(
+    root_dir: &Path,
+    spec: &'static WhisperModelSpec,
+    cpu_threads: usize,
+) -> Result<LoadedSttEngine, String> {
+    match spec.engine {
+        SttEngineKind::ReazonSpeech => {
+            let model_dir = root_dir.join(spec.filename);
+            let enc = model_dir.join(spec.files[0].filename);
+            let dec = model_dir.join(spec.files[1].filename);
+            let joiner = model_dir.join(spec.files[2].filename);
+            let tokens = model_dir.join(spec.files[3].filename);
+            let recognizer =
+                crate::reazon::ReazonRecognizer::load(&enc, &dec, &joiner, &tokens, cpu_threads)?;
+            Ok(LoadedSttEngine::ReazonSpeech {
+                model_id: spec.id.to_string(),
+                backend: "ONNX CPU".to_string(),
+                recognizer,
+            })
+        }
+        SttEngineKind::Whisper => {
+            let path = root_dir.join(spec.filename);
+            let path_str = path
+                .to_str()
+                .ok_or_else(|| "Invalid Whisper model path".to_string())?;
 
-    let (context, backend) = {
-        #[cfg(target_os = "macos")]
-        {
-            let mut gpu_params = WhisperContextParameters::default();
-            gpu_params.use_gpu(true);
-            match WhisperContext::new_with_params(path_str, gpu_params) {
-                Ok(ctx) => (ctx, "Metal".to_string()),
-                Err(err) => {
-                    log::warn!("Whisper Metal init failed ({err}), falling back to CPU");
+            let (context, backend) = {
+                #[cfg(target_os = "macos")]
+                {
+                    let mut gpu_params = WhisperContextParameters::default();
+                    gpu_params.use_gpu(true);
+                    match WhisperContext::new_with_params(path_str, gpu_params) {
+                        Ok(ctx) => (ctx, "Metal".to_string()),
+                        Err(err) => {
+                            log::warn!("Whisper Metal init failed ({err}), falling back to CPU");
+                            let mut cpu_params = WhisperContextParameters::default();
+                            cpu_params.use_gpu(false);
+                            let ctx = WhisperContext::new_with_params(path_str, cpu_params)
+                                .map_err(|e| format!("Failed to load model: {e}"))?;
+                            (ctx, "CPU".to_string())
+                        }
+                    }
+                }
+
+                #[cfg(all(not(target_os = "macos"), feature = "vulkan"))]
+                {
+                    let mut gpu_params = WhisperContextParameters::default();
+                    gpu_params.use_gpu(true);
+                    match WhisperContext::new_with_params(path_str, gpu_params) {
+                        Ok(ctx) => (ctx, "Vulkan".to_string()),
+                        Err(err) => {
+                            log::warn!("Whisper Vulkan init failed ({err}), falling back to CPU");
+                            let mut cpu_params = WhisperContextParameters::default();
+                            cpu_params.use_gpu(false);
+                            let ctx = WhisperContext::new_with_params(path_str, cpu_params)
+                                .map_err(|e| format!("Failed to load model: {e}"))?;
+                            (ctx, "CPU".to_string())
+                        }
+                    }
+                }
+
+                #[cfg(all(not(target_os = "macos"), not(feature = "vulkan")))]
+                {
                     let mut cpu_params = WhisperContextParameters::default();
                     cpu_params.use_gpu(false);
                     let ctx = WhisperContext::new_with_params(path_str, cpu_params)
                         .map_err(|e| format!("Failed to load model: {e}"))?;
                     (ctx, "CPU".to_string())
                 }
-            }
+            };
+
+            let state = context
+                .create_state()
+                .map_err(|e| format!("Failed to create reusable whisper state: {e}"))?;
+
+            Ok(LoadedSttEngine::Whisper {
+                model_id: spec.id.to_string(),
+                backend,
+                context,
+                state,
+            })
         }
-
-        #[cfg(all(not(target_os = "macos"), feature = "vulkan"))]
-        {
-            let mut gpu_params = WhisperContextParameters::default();
-            gpu_params.use_gpu(true);
-            match WhisperContext::new_with_params(path_str, gpu_params) {
-                Ok(ctx) => (ctx, "Vulkan".to_string()),
-                Err(err) => {
-                    log::warn!("Whisper Vulkan init failed ({err}), falling back to CPU");
-                    let mut cpu_params = WhisperContextParameters::default();
-                    cpu_params.use_gpu(false);
-                    let ctx = WhisperContext::new_with_params(path_str, cpu_params)
-                        .map_err(|e| format!("Failed to load model: {e}"))?;
-                    (ctx, "CPU".to_string())
-                }
-            }
-        }
-
-        #[cfg(all(not(target_os = "macos"), not(feature = "vulkan")))]
-        {
-            let mut cpu_params = WhisperContextParameters::default();
-            cpu_params.use_gpu(false);
-            let ctx = WhisperContext::new_with_params(path_str, cpu_params)
-                .map_err(|e| format!("Failed to load model: {e}"))?;
-            (ctx, "CPU".to_string())
-        }
-    };
-
-    let state = context
-        .create_state()
-        .map_err(|e| format!("Failed to create reusable whisper state: {e}"))?;
-
-    Ok(LoadedWhisper {
-        model_id: model_id.to_string(),
-        backend,
-        context,
-        state,
-    })
+    }
 }
 
-/// Automatically load the selected Whisper model at startup if it's already downloaded.
+/// Automatically load the selected STT model at startup if it's already downloaded.
 pub async fn auto_load_if_downloaded(app: &AppHandle, state: &WhisperModelState) {
     let _ = sync_cpu_threads_from_disk(app, state);
     if state.is_loaded() {
@@ -582,46 +740,46 @@ pub async fn auto_load_if_downloaded(app: &AppHandle, state: &WhisperModelState)
     }
 
     let spec = read_selected_model_spec(app);
-    let path = match model_path_for(app, spec) {
-        Ok(p) => p,
+    let root_dir = match models_dir(app) {
+        Ok(d) => d,
         Err(_) => return,
     };
 
-    if !path.exists() {
+    if !model_exists_in_dir(&root_dir, spec) {
         log::info!(
-            "Whisper model '{}' not downloaded yet, skipping auto-load",
+            "STT model '{}' not downloaded yet, skipping auto-load",
             spec.id
         );
         return;
     }
 
+    let cpu_threads = state.effective_cpu_threads() as usize;
     log::info!(
-        "Auto-loading Whisper model '{}' from {}",
+        "Auto-loading STT model '{}' from {}",
         spec.id,
-        path.display()
+        root_dir.join(spec.filename).display()
     );
 
-    let path_clone = path.clone();
-    let model_id = spec.id.to_string();
+    let root_clone = root_dir.clone();
     let bundle = match tokio::task::spawn_blocking(move || {
-        load_whisper_bundle(&path_clone, &model_id)
+        load_stt_bundle(&root_clone, spec, cpu_threads)
     })
     .await
     {
         Ok(Ok(bundle)) => bundle,
         Ok(Err(e)) => {
-            log::warn!("Failed to auto-load Whisper model: {e}");
+            log::warn!("Failed to auto-load STT model: {e}");
             return;
         }
         Err(e) => {
-            log::warn!("Whisper auto-load task failed: {e}");
+            log::warn!("STT auto-load task failed: {e}");
             return;
         }
     };
 
     let meta = LoadedModelMeta {
-        model_id: bundle.model_id.clone(),
-        backend: bundle.backend.clone(),
+        model_id: bundle.model_id().to_string(),
+        backend: bundle.backend().to_string(),
     };
     {
         let mut engine_guard = state.engine.lock().await;
@@ -629,7 +787,7 @@ pub async fn auto_load_if_downloaded(app: &AppHandle, state: &WhisperModelState)
     }
     state.set_loaded_meta(Some(meta.clone()));
     log::info!(
-        "Whisper model '{}' auto-loaded successfully (backend={})",
+        "STT model '{}' auto-loaded successfully (backend={})",
         meta.model_id,
         meta.backend
     );
@@ -648,10 +806,11 @@ fn build_model_status(app: &AppHandle, state: &WhisperModelState) -> Result<Mode
     );
 
     let spec = read_selected_model_spec(app);
-    let path = model_path_for(app, spec)?;
-    let exists = path.exists();
+    let root_dir = models_dir(app)?;
+    let path = root_dir.join(spec.filename);
+    let exists = model_exists_in_dir(&root_dir, spec);
     let size = if exists {
-        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        model_size_in_dir(&root_dir, spec)
     } else {
         0
     };
@@ -692,6 +851,26 @@ pub async fn set_whisper_cpu_threads(
     let config_path = whisper_cpu_threads_file(&app)?;
     crate::tts_manager::write_cpu_threads_to_file(&config_path, normalized)?;
     state.set_configured_cpu_threads(normalized);
+
+    // ONNX sessions fix intra_threads at creation time; reload ReazonSpeech if active.
+    if let Some(meta) = state.loaded_meta() {
+        if let Some(spec) = find_model_spec(&meta.model_id) {
+            if spec.engine == SttEngineKind::ReazonSpeech {
+                let target_threads = state.effective_cpu_threads() as usize;
+                let root_dir = models_dir(&app)?;
+                if model_exists_in_dir(&root_dir, spec) {
+                    let bundle = tokio::task::spawn_blocking(move || {
+                        load_stt_bundle(&root_dir, spec, target_threads)
+                    })
+                    .await
+                    .map_err(|e| format!("Task join error: {e}"))??;
+                    let mut engine_guard = state.engine.lock().await;
+                    *engine_guard = Some(bundle);
+                }
+            }
+        }
+    }
+
     build_model_status(&app, &state)
 }
 
@@ -715,10 +894,9 @@ pub async fn list_whisper_models(
     let items = WHISPER_MODEL_CATALOG
         .iter()
         .map(|spec| {
-            let path = dir.join(spec.filename);
-            let exists = path.exists();
+            let exists = model_exists_in_dir(&dir, spec);
             let size_bytes = if exists {
-                std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+                model_size_in_dir(&dir, spec)
             } else {
                 0
             };
@@ -748,11 +926,11 @@ pub async fn set_whisper_model(
     let spec = find_model_spec(model_id.trim())
         .ok_or_else(|| format!("Unknown Whisper model id: {}", model_id.trim()))?;
 
-    let path = model_path_for(&app, spec)?;
+    let root_dir = models_dir(&app)?;
     let currently_loaded = state.loaded_meta();
 
-    // Never unload an active model when switching to a model file that has not been downloaded yet.
-    if !path.exists() {
+    // Never unload an active model when switching to a model that has not been downloaded yet.
+    if !model_exists_in_dir(&root_dir, spec) {
         if currently_loaded.is_none() {
             write_selected_model_id(&app, spec.id)?;
         }
@@ -770,7 +948,7 @@ pub async fn set_whisper_model(
         state.set_loaded_meta(None);
         let mut engine_guard = state.engine.lock().await;
         *engine_guard = None;
-        log::info!("Unloaded previous Whisper model before switching to '{}'", spec.id);
+        log::info!("Unloaded previous STT model before switching to '{}'", spec.id);
     }
 
     if auto_load.unwrap_or(true)
@@ -780,24 +958,24 @@ pub async fn set_whisper_model(
             .map(|m| m.model_id.as_str())
             != Some(spec.id)
     {
-        let path_clone = path.clone();
-        let target_id = spec.id.to_string();
+        let root_clone = root_dir.clone();
+        let cpu_threads = state.effective_cpu_threads() as usize;
         let bundle = tokio::task::spawn_blocking(move || {
-            load_whisper_bundle(&path_clone, &target_id)
+            load_stt_bundle(&root_clone, spec, cpu_threads)
         })
         .await
         .map_err(|e| format!("Task join error: {e}"))??;
 
         let meta = LoadedModelMeta {
-            model_id: bundle.model_id.clone(),
-            backend: bundle.backend.clone(),
+            model_id: bundle.model_id().to_string(),
+            backend: bundle.backend().to_string(),
         };
         {
             let mut engine_guard = state.engine.lock().await;
             *engine_guard = Some(bundle);
         }
         state.set_loaded_meta(Some(meta));
-        log::info!("Loaded switched Whisper model '{}'", spec.id);
+        log::info!("Loaded switched STT model '{}'", spec.id);
     }
 
     build_model_status(&app, &state)
@@ -816,33 +994,33 @@ pub async fn load_whisper_model(
             if read_selected_model_spec(&app).id != spec.id {
                 write_selected_model_id(&app, spec.id)?;
             }
-            log::info!("Whisper model '{}' already loaded", spec.id);
+            log::info!("STT model '{}' already loaded", spec.id);
             return Ok(());
         }
     }
 
-    let path = model_path_for(&app, spec)?;
+    let root_dir = models_dir(&app)?;
 
-    if !path.exists() {
+    if !model_exists_in_dir(&root_dir, spec) {
         download_model(&app, &state, spec).await?;
     }
 
-    let path_clone = path.clone();
-    let target_id = spec.id.to_string();
+    let root_clone = root_dir.clone();
+    let cpu_threads = state.effective_cpu_threads() as usize;
     let bundle = tokio::task::spawn_blocking(move || {
         log::info!(
-            "Loading whisper model '{}' from {}",
-            target_id,
-            path_clone.display()
+            "Loading STT model '{}' from {}",
+            spec.id,
+            root_clone.join(spec.filename).display()
         );
-        load_whisper_bundle(&path_clone, &target_id)
+        load_stt_bundle(&root_clone, spec, cpu_threads)
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))??;
 
     let meta = LoadedModelMeta {
-        model_id: bundle.model_id.clone(),
-        backend: bundle.backend.clone(),
+        model_id: bundle.model_id().to_string(),
+        backend: bundle.backend().to_string(),
     };
     {
         let mut engine_guard = state.engine.lock().await;
@@ -853,7 +1031,7 @@ pub async fn load_whisper_model(
         write_selected_model_id(&app, spec.id)?;
     }
     log::info!(
-        "Whisper model '{}' loaded successfully (backend={})",
+        "STT model '{}' loaded successfully (backend={})",
         meta.model_id,
         meta.backend
     );
@@ -865,7 +1043,7 @@ pub async fn load_whisper_model(
 pub fn cancel_whisper_download(state: State<'_, WhisperModelState>) -> Result<(), String> {
     if state.is_downloading.load(Ordering::Relaxed) {
         state.download_cancelled.store(true, Ordering::SeqCst);
-        log::info!("Requested cancellation of Whisper model download");
+        log::info!("Requested cancellation of STT model download");
     }
     Ok(())
 }
@@ -896,34 +1074,90 @@ async fn download_model_inner(
     spec: &WhisperModelSpec,
 ) -> Result<(), String> {
     let dir = models_dir(app)?;
-    let dest = dir.join(spec.filename);
-    log::info!("Downloading whisper model '{}' from {}", spec.id, spec.url);
-
     let model_id = spec.id.to_string();
-    let downloaded = crate::downloads::download_verified_file(
-        spec.url,
-        &dest,
-        Some(spec.sha256),
-        false,
-        &state.download_cancelled,
-        |downloaded, total, percent| {
-            let _ = app.emit(
-                "whisper-download-progress",
-                DownloadProgress {
-                    downloaded,
-                    total,
-                    percent,
-                    model_id: model_id.clone(),
-                },
-            );
-        },
-    )
-    .await?;
+    let total_expected: u64 = spec.files.iter().map(|f| f.approx_bytes).sum();
+    let mut completed_bytes: u64 = 0;
+
+    for file in spec.files {
+        let dest = artifact_dest_path(&dir, spec, file);
+
+        // Skip files already present with a valid SHA-256 (e.g. resuming a multi-file download).
+        if dest.is_file() {
+            let dest_check = dest.clone();
+            let sha_owned = file.sha256.to_string();
+            let valid = tokio::task::spawn_blocking(move || {
+                crate::downloads::verify_file_sha256(&dest_check, &sha_owned).is_ok()
+            })
+            .await
+            .unwrap_or(false);
+            if valid {
+                let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(file.approx_bytes);
+                completed_bytes = completed_bytes.saturating_add(len);
+                let percent = if total_expected > 0 {
+                    ((completed_bytes as f64 / total_expected as f64) * 100.0).min(100.0) as u32
+                } else {
+                    100
+                };
+                let _ = app.emit(
+                    "whisper-download-progress",
+                    DownloadProgress {
+                        downloaded: completed_bytes,
+                        total: total_expected.max(completed_bytes),
+                        percent,
+                        model_id: model_id.clone(),
+                    },
+                );
+                continue;
+            }
+        }
+
+        log::info!(
+            "Downloading STT model '{}' file '{}' from {}",
+            spec.id,
+            file.filename,
+            file.url
+        );
+
+        let base_bytes = completed_bytes;
+        let downloaded = crate::downloads::download_verified_file(
+            file.url,
+            &dest,
+            Some(file.sha256),
+            false,
+            &state.download_cancelled,
+            |dl, tot, _| {
+                let agg_downloaded = base_bytes.saturating_add(dl);
+                let agg_total = if spec.files.len() == 1 && tot > 0 {
+                    tot
+                } else {
+                    total_expected.max(agg_downloaded)
+                };
+                let percent = if agg_total > 0 {
+                    ((agg_downloaded as f64 / agg_total as f64) * 100.0).min(100.0) as u32
+                } else {
+                    0
+                };
+                let _ = app.emit(
+                    "whisper-download-progress",
+                    DownloadProgress {
+                        downloaded: agg_downloaded,
+                        total: agg_total,
+                        percent,
+                        model_id: model_id.clone(),
+                    },
+                );
+            },
+        )
+        .await?;
+
+        completed_bytes = completed_bytes.saturating_add(downloaded);
+    }
 
     log::info!(
-        "Whisper model '{}' downloaded and SHA-256 verified: {} bytes",
+        "STT model '{}' downloaded and SHA-256 verified ({} files, {} bytes)",
         spec.id,
-        downloaded
+        spec.files.len(),
+        completed_bytes
     );
     Ok(())
 }
@@ -1400,90 +1634,128 @@ pub async fn transcribe_pcm_with_confidence(
             );
         };
 
-        let backend_label = loaded.backend.clone();
-        let token_eot = loaded.context.token_eot();
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(Some(&lang));
-        params.set_n_threads(thread_count);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_no_timestamps(true);
-        params.set_suppress_blank(true);
-        params.set_suppress_nst(true);
-        params.set_temperature(0.0);
-        params.set_single_segment(false);
-        if let Some(ref p) = prompt {
-            params.set_initial_prompt(p);
-        }
-
-        if let Err(e) = loaded.state.full(params, &audio_data) {
-            return (Err(format!("Transcription failed: {e}")), backend_label);
-        }
-
-        let mut text = String::new();
-        let mut raw_tokens: Vec<RawTokenPiece> = Vec::new();
-        let mut no_speech_sum = 0.0_f32;
-        let mut kept_segments = 0usize;
-
-        for segment in loaded.state.as_iter() {
-            let no_speech_prob = segment.no_speech_probability();
-            if no_speech_prob >= MAX_SEGMENT_NO_SPEECH_PROB {
-                continue;
+        let (transcription_result, backend_used) = match loaded {
+            LoadedSttEngine::ReazonSpeech {
+                model_id,
+                backend,
+                recognizer,
+            } => {
+                let backend_label = backend.clone();
+                let opts = crate::reazon::ReazonDecodeOptions {
+                    method: crate::reazon::DecodingMethod::ModifiedBeamSearch { beam_size: 4 },
+                    pad_silence_ms: 400,
+                    ..Default::default()
+                };
+                match recognizer.transcribe(&audio_data, opts) {
+                    Ok(result) => {
+                        log::info!(
+                            "ReazonSpeech transcription completed: model={}, backend={}, chars={}, low_confidence={:?}",
+                            model_id,
+                            backend_label,
+                            result.text.chars().count(),
+                            result.confidence.as_ref().map(|c| c.low_confidence)
+                        );
+                        (Ok(result), backend_label)
+                    }
+                    Err(e) => (Err(e), backend_label),
+                }
             }
-            kept_segments += 1;
-            no_speech_sum += no_speech_prob;
-            text.push_str(&segment.to_string());
+            LoadedSttEngine::Whisper {
+                model_id,
+                backend,
+                context,
+                state: whisper_state,
+            } => {
+                let backend_label = backend.clone();
+                let token_eot = context.token_eot();
+                let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+                params.set_language(Some(&lang));
+                params.set_n_threads(thread_count);
+                params.set_print_progress(false);
+                params.set_print_realtime(false);
+                params.set_print_timestamps(false);
+                params.set_no_timestamps(true);
+                params.set_suppress_blank(true);
+                params.set_suppress_nst(true);
+                params.set_temperature(0.0);
+                params.set_single_segment(false);
+                if let Some(ref p) = prompt {
+                    params.set_initial_prompt(p);
+                }
 
-            let n_tokens = segment.n_tokens();
-            for token_idx in 0..n_tokens {
-                if let Some(token) = segment.get_token(token_idx) {
-                    let token_id = token.token_id();
-                    if token_id >= token_eot {
+                if let Err(e) = whisper_state.full(params, &audio_data) {
+                    return (Err(format!("Transcription failed: {e}")), backend_label);
+                }
+
+                let mut text = String::new();
+                let mut raw_tokens: Vec<RawTokenPiece> = Vec::new();
+                let mut no_speech_sum = 0.0_f32;
+                let mut kept_segments = 0usize;
+
+                for segment in whisper_state.as_iter() {
+                    let no_speech_prob = segment.no_speech_probability();
+                    if no_speech_prob >= MAX_SEGMENT_NO_SPEECH_PROB {
                         continue;
                     }
-                    if let Ok(bytes) = token.to_bytes() {
-                        if !bytes.is_empty() {
-                            raw_tokens.push(RawTokenPiece {
-                                token_id,
-                                bytes: bytes.to_vec(),
-                                prob: token.token_probability(),
-                            });
+                    kept_segments += 1;
+                    no_speech_sum += no_speech_prob;
+                    text.push_str(&segment.to_string());
+
+                    let n_tokens = segment.n_tokens();
+                    for token_idx in 0..n_tokens {
+                        if let Some(token) = segment.get_token(token_idx) {
+                            let token_id = token.token_id();
+                            if token_id >= token_eot {
+                                continue;
+                            }
+                            if let Ok(bytes) = token.to_bytes() {
+                                if !bytes.is_empty() {
+                                    raw_tokens.push(RawTokenPiece {
+                                        token_id,
+                                        bytes: bytes.to_vec(),
+                                        prob: token.token_probability(),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
+
+                let raw = text.trim();
+                let filtered = filter_whisper_hallucination_with_options(
+                    raw,
+                    prompt.as_deref(),
+                    allow_prompt_match,
+                );
+                let avg_no_speech_prob = if kept_segments > 0 {
+                    no_speech_sum / kept_segments as f32
+                } else {
+                    0.0
+                };
+                let confidence = if filtered.is_empty() {
+                    None
+                } else {
+                    compute_asr_confidence(&raw_tokens, token_eot, avg_no_speech_prob)
+                };
+
+                log::info!(
+                    "Whisper transcription completed: model={}, backend={}, raw_chars={}, filtered_chars={}, low_confidence={:?}",
+                    model_id,
+                    backend_label,
+                    raw.chars().count(),
+                    filtered.chars().count(),
+                    confidence.as_ref().map(|c| c.low_confidence)
+                );
+                (
+                    Ok(TranscriptionResult {
+                        text: filtered,
+                        confidence,
+                    }),
+                    backend_label,
+                )
             }
-        }
-
-        let raw = text.trim();
-        let filtered =
-            filter_whisper_hallucination_with_options(raw, prompt.as_deref(), allow_prompt_match);
-        let avg_no_speech_prob = if kept_segments > 0 {
-            no_speech_sum / kept_segments as f32
-        } else {
-            0.0
         };
-        let confidence = if filtered.is_empty() {
-            None
-        } else {
-            compute_asr_confidence(&raw_tokens, token_eot, avg_no_speech_prob)
-        };
-
-        log::info!(
-            "Whisper transcription completed: model={}, backend={}, raw_chars={}, filtered_chars={}, low_confidence={:?}",
-            loaded.model_id,
-            backend_label,
-            raw.chars().count(),
-            filtered.chars().count(),
-            confidence.as_ref().map(|c| c.low_confidence)
-        );
-        (
-            Ok(TranscriptionResult {
-                text: filtered,
-                confidence,
-            }),
-            backend_label,
-        )
+        (transcription_result, backend_used)
     })
     .await
     {
@@ -1587,11 +1859,23 @@ pub async fn delete_whisper_model(
     }
 
     let path = model_path_for(&app, spec)?;
-    if path.exists() {
-        tokio::fs::remove_file(&path)
-            .await
-            .map_err(|e| format!("Failed to delete model: {e}"))?;
-        log::info!("Whisper model '{}' deleted", spec.id);
+    match spec.engine {
+        SttEngineKind::ReazonSpeech => {
+            if path.exists() {
+                tokio::fs::remove_dir_all(&path)
+                    .await
+                    .map_err(|e| format!("Failed to delete model directory: {e}"))?;
+                log::info!("STT model '{}' deleted", spec.id);
+            }
+        }
+        SttEngineKind::Whisper => {
+            if path.exists() {
+                tokio::fs::remove_file(&path)
+                    .await
+                    .map_err(|e| format!("Failed to delete model: {e}"))?;
+                log::info!("Whisper model '{}' deleted", spec.id);
+            }
+        }
     }
 
     Ok(())
@@ -1663,6 +1947,7 @@ mod tests {
 
     #[test]
     fn model_catalog_contains_expected_ids_and_default() {
+        assert!(find_model_spec("reazonspeech-k2-v2").is_some());
         assert!(find_model_spec("base").is_some());
         assert!(find_model_spec("small-q5_1").is_some());
         assert!(find_model_spec("small").is_some());
@@ -1670,12 +1955,28 @@ mod tests {
         assert!(find_model_spec("nonexistent").is_none());
         assert_eq!(default_model_spec().id, "small");
         for spec in WHISPER_MODEL_CATALOG {
+            assert!(!spec.files.is_empty(), "model {} must list artifact files", spec.id);
             assert_eq!(spec.sha256.len(), 64, "model {} must pin 64-char sha256", spec.id);
             assert!(
                 spec.sha256.chars().all(|c| c.is_ascii_hexdigit()),
                 "model {} sha256 must be hex",
                 spec.id
             );
+            for file in spec.files {
+                assert_eq!(
+                    file.sha256.len(),
+                    64,
+                    "model {} file {} must pin 64-char sha256",
+                    spec.id,
+                    file.filename
+                );
+                assert!(
+                    file.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                    "model {} file {} sha256 must be hex",
+                    spec.id,
+                    file.filename
+                );
+            }
         }
     }
 

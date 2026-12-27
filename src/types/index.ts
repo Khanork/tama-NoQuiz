@@ -264,7 +264,12 @@ export interface TaskModelOverride {
 
 export type TaskModelRouting = Partial<Record<LLMTask, TaskModelOverride>>;
 
-export type WhisperModelId = "base" | "small-q5_1" | "small" | "large-v3-turbo-q5_0";
+export type WhisperModelId =
+  | "reazonspeech-k2-v2"
+  | "base"
+  | "small-q5_1"
+  | "small"
+  | "large-v3-turbo-q5_0";
 
 export interface AccountPreferences {
   appLocale: AppLocale;

@@ -156,6 +156,7 @@ const DISPLAY_MODE_OPTIONS: { value: DisplayMode; label: string }[] = [
 ];
 
 const WHISPER_MODEL_FALLBACK_OPTIONS: WhisperModelInfo[] = [
+  { id: "reazonspeech-k2-v2", label: "ReazonSpeech v2 (Japanese, ~177 MB — Recommended)", filename: "reazonspeech-k2-v2", approx_size_mb: 177, exists: false, size_bytes: 0, selected: false, loaded: false },
   { id: "base", label: "Base (~142 MB)", filename: "ggml-base.bin", approx_size_mb: 142, exists: false, size_bytes: 0, selected: false, loaded: false },
   { id: "small-q5_1", label: "Small Q5_1 (~182 MB)", filename: "ggml-small-q5_1.bin", approx_size_mb: 182, exists: false, size_bytes: 0, selected: false, loaded: false },
   { id: "small", label: "Small (~466 MB)", filename: "ggml-small.bin", approx_size_mb: 466, exists: false, size_bytes: 0, selected: true, loaded: false },
@@ -2529,13 +2530,15 @@ export function Settings() {
                         </div>
 
                         <p className="text-xs text-muted-foreground">
-                          {inspectedWhisperModelId === "base"
-                            ? t("settings.whisperModelHintBase")
-                            : inspectedWhisperModelId === "small-q5_1"
-                              ? t("settings.whisperModelHintSmallQ5")
-                              : inspectedWhisperModelId === "large-v3-turbo-q5_0"
-                                ? t("settings.whisperModelHintTurbo")
-                                : t("settings.whisperModelHintSmall")}
+                          {inspectedWhisperModelId === "reazonspeech-k2-v2"
+                            ? t("settings.whisperModelHintReazon")
+                            : inspectedWhisperModelId === "base"
+                              ? t("settings.whisperModelHintBase")
+                              : inspectedWhisperModelId === "small-q5_1"
+                                ? t("settings.whisperModelHintSmallQ5")
+                                : inspectedWhisperModelId === "large-v3-turbo-q5_0"
+                                  ? t("settings.whisperModelHintTurbo")
+                                  : t("settings.whisperModelHintSmall")}
                         </p>
 
                         {!inspectedModel.exists && !whisperDownloading && (
