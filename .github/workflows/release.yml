@@ -34,9 +34,10 @@ jobs:
           node-version: lts/*
           cache: npm
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.93.1
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.93.1"
           targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
