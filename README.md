@@ -14,6 +14,16 @@
 >
 > Please report issues with this fork in [Khanork/tama-NoQuiz/issues](https://github.com/Khanork/tama-NoQuiz/issues), not on the upstream repository.
 
+## Quick Start (Windows) / Hướng dẫn cài nhanh (Windows)
+
+1. **Download / Tải bộ cài:** Open [Latest Release](https://github.com/Khanork/tama-NoQuiz/releases/latest) and download **`Tama_*_x64-setup.exe`** (recommended).
+2. **Install / Cài đặt:** Run the installer. Because this community build is unsigned, Windows SmartScreen may show an unknown publisher warning — click **More info → Run anyway**. *(Do not bypass if Windows Defender reports actual malware; open an issue instead.)*
+3. **AI Provider / Kết nối AI:**
+   - **Local (free, offline):** Install [Ollama](https://ollama.com/download), run `ollama pull gemma4:e2b`, then in Tama `Settings → LLM Provider` choose `Local` (`http://127.0.0.1:11434/v1`, model `gemma4:e2b`).
+   - **Cloud API:** Or enter your Anthropic / OpenRouter API key in `Settings`.
+4. **Voice & Speech / Giọng nói & Nhận diện:** In `Settings`, download the local **Whisper** model (for Japanese speech recognition) and **VOICEVOX** (for Japanese speech synthesis).
+5. **Updates / Tự động cập nhật:** Future releases from this fork notify you inside the app — click **Install** to update without re-downloading models or losing your study data.
+
 ![Tama Desktop screenshot](./tama-screen-01.png)
 
 Tama Desktop is a Japanese speaking and listening practice app for people who want more than flashcards, but still need structure.
@@ -185,17 +195,17 @@ Optional:
 
 - OpenAI API key if you want to use OpenAI Whisper for speech transcription
 
-The default local-model configuration expects Ollama at `http://127.0.0.1:11434/v1` with the `llama3.2` model. See [Use A Local AI Model](#use-a-local-ai-model) for setup instructions and other supported servers.
+The default local-model configuration expects Ollama at `http://127.0.0.1:11434/v1` with the `gemma4:e2b` model. See [Use A Local AI Model](#use-a-local-ai-model) for setup instructions and other supported servers.
 
 ## Download And Install
 
-Download the latest fork build from [Releases](https://github.com/Khanork/tama-NoQuiz/releases).
+Download the latest fork build from [Releases](https://github.com/Khanork/tama-NoQuiz/releases/latest).
 
-Choose the file for your system:
+Prebuilt releases in this fork currently target **Windows (x64)**:
 
-- macOS (Apple Silicon): `*_aarch64.dmg`
-- Windows (x64): `*_x64-setup.exe` or `*_x64_en-US.msi`
-- Linux (x64): `*_amd64.AppImage`, `*_amd64.deb`, or `*.x86_64.rpm`
+- Windows (x64): `*_x64-setup.exe` (recommended) or `*_x64_en-US.msi`
+
+*(Linux and macOS users can build from source; see the developer build section below.)*
 
 ### macOS
 
@@ -279,7 +289,7 @@ In Tama:
 Install [Ollama](https://ollama.com/download), then download the default model:
 
 ```bash
-ollama pull llama3.2
+ollama pull gemma4:e2b
 ```
 
 Ollama normally starts its server automatically. If it is not running, start it with:
@@ -292,7 +302,7 @@ Use these Tama settings:
 
 ```text
 Server endpoint: http://127.0.0.1:11434/v1
-Model: llama3.2
+Model: gemma4:e2b
 API key: leave empty
 ```
 
